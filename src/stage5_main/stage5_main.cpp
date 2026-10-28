@@ -15,6 +15,10 @@
 //
 // Because only one mode runs, the SD card is never used by two tasks at once.
 //
+// No SD card? Both modes keep running. RECORDING mode prints the events
+// instead of saving them and looks for a card every 10 s. BROWSER mode shows
+// "No SD card inserted" instead of the files.
+//
 // At power-up the board goes straight into RECORDING mode - nothing to press.
 //
 // How to switch:
@@ -96,22 +100,44 @@ const char *modeName(RunMode mode) {
   return (mode == MODE_BROWSER) ? "BROWSER" : "RECORDING";
 }
 
-// Starts SPI and mounts the SD card (same as the other stages).
-bool mountSdCard() {
-  Serial.println("[SD] Mounting SD card...");
-  SPI.begin(SD_SCK_PIN, SD_MISO_PIN, SD_MOSI_PIN, SD_CS_PIN);
+// =============================================================================
+//                                 SD CARD
+// =============================================================================
+// Stage 5 keeps running without an SD card. sdCardReady says whether one is
+// mounted right now. Only one task uses the card at a time (the camera task in
+// RECORDING mode, loop() in BROWSER mode), and only that task changes this flag.
+// ("volatile" because other code, like the 's' status, reads it.)
+volatile bool sdCardReady = false;
+
+// Starts SPI and tries ONCE to mount the SD card. Returns true if it worked.
+// It prints nothing when there is no card: each mode prints what a missing
+// card means for it. With no card inserted, this takes about 1 second.
+//   quiet = true: don't print "Mounting SD card..." (for the retries every 10 s)
+bool mountSdCard(bool quiet) {
+  if (!quiet) {
+    Serial.println("[SD] Mounting SD card...");
+  }
+  SPI.begin(SD_SCK_PIN, SD_MISO_PIN, SD_MOSI_PIN, SD_CS_PIN);  // (does nothing if SPI is already running)
 
   if (!SD.begin(SD_CS_PIN, SPI, SD_SPI_FREQUENCY)) {
-    Serial.println("[SD] ERROR: SD.begin() failed. Is the card inserted and FAT32 formatted?");
-    Serial.println("     (Run Stage 1 first if you have not got the SD card working yet.)");
+    sdCardReady = false;  // no card, or a card that isn't FAT32
     return false;
   }
   if (SD.cardType() == CARD_NONE) {
-    Serial.println("[SD] ERROR: no SD card detected (CARD_NONE).");
+    SD.end();  // without this, the next SD.begin() would say "OK" without really trying again
+    sdCardReady = false;
     return false;
   }
   Serial.printf("[SD] OK: card mounted, %llu MB\n", SD.cardSize() / (1024ULL * 1024ULL));
+  sdCardReady = true;
   return true;
+}
+
+// Stops using the card (for example after it was taken out). The next
+// mountSdCard() starts from scratch.
+void unmountSdCard() {
+  sdCardReady = false;
+  SD.end();
 }
 
 // =============================================================================

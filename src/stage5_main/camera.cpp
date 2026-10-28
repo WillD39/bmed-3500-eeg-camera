@@ -318,6 +318,10 @@ bool initCamera(CameraSettings &settings) {
 // keeps the value 'settings' already has (normally the default).
 // Returns false if the file is missing or is not valid JSON.
 bool loadCameraSettings(CameraSettings &settings) {
+  if (!sdCardReady) {
+    Serial.println("[CAM] No SD card - using the default camera settings.");
+    return false;
+  }
   File file = SD.open(CAMERA_SETTINGS_PATH, FILE_READ);
   if (!file) {
     Serial.printf("[CAM] No %s on the SD card yet - using the default settings.\n", CAMERA_SETTINGS_PATH);
@@ -357,7 +361,12 @@ bool loadCameraSettings(CameraSettings &settings) {
 }
 
 // Writes 'settings' to /camera_settings.json (replacing the old file).
+// Returns false if there is no SD card or the file couldn't be written.
 bool saveCameraSettings(const CameraSettings &settings) {
+  if (!sdCardReady) {
+    Serial.println("[CAM] Can't save the camera settings: no SD card inserted.");
+    return false;
+  }
   JsonDocument doc;
   doc["frame_size"]         = frameSizeName(settings.frameSize);
   doc["jpeg_quality"]       = settings.jpegQuality;

@@ -16,6 +16,13 @@
 //   - After a trigger fires, new triggers are ignored for 10 seconds.
 //   - Every start of RECORDING mode makes a new folder: /session_001, /session_002, ...
 //
+// No SD card? Everything above still runs (photos into the ring buffer,
+// triggers, cooldown), but nothing is saved: each event is printed to Serial
+// instead, with the trigger time and the size of each photo. The camera task
+// looks for a card every 10 s, so inserting one starts the saving by itself
+// (in a new session folder). If saving fails later (card taken out), it goes
+// back to printing and looking for a card.
+//
 // How the pieces talk to each other:
 //
 //   buttonTask + loop()  (core 1)                  cameraTask  (our task, core 0)
@@ -58,6 +65,9 @@ const bool PRINT_EVERY_PHOTO = true;  // set to false to stop the "[PHOTO] ..." 
 
 // How long to wait for an event in progress to finish saving before switching to BROWSER mode
 const unsigned long STOP_TIMEOUT_MS = 15000;
+
+// With no SD card, the camera task looks for one this often
+const unsigned long SD_RETRY_INTERVAL_MS = 10000;
 
 // ============================ TRIGGER QUEUE ==================================
 // (TriggerSource and TriggerMessage are in stage5.h, so the EEG code can use them)
@@ -117,16 +127,28 @@ unsigned long photosTaken = 0;   // total photos taken since power-up
 
 // ============================ SESSION + EVENT STATE ==========================
 // After setupRecordingMode(), these are only changed by the camera task.
-String sessionFolder;  // e.g. "/session_007"
-String csvPath;        // e.g. "/session_007/events.csv"
+
+// e.g. "/session_007". A fixed-size char array rather than a String: the
+// camera task may set it while the 's' status (in loop) prints it, and
+// reading a String while another task replaces it could crash.
+char sessionFolder[24] = "";
+String csvPath;        // e.g. "/session_007/events.csv" (only the camera task uses this)
 
 int eventNumber = 0;                       // number of the latest event (0 = none yet)
 bool eventInProgress = false;              // true while we still need "after" photos
-int afterPhotosSaved = 0;                  // "after" photos saved so far for this event
+int afterPhotosTaken = 0;                  // "after" photos taken so far for this event
 unsigned long eventTriggerMs = 0;          // trigger time of the current event
 String eventFileNames[PHOTOS_PER_EVENT];   // names for a, b, c, d (written to events.csv)
 bool anyTriggerAccepted = false;           // false until the first event
 unsigned long lastAcceptedTriggerMs = 0;   // used for the 10 s cooldown
+
+// For events WITHOUT an SD card (their details are printed instead of saved)
+bool eventSavesToSd = false;                         // decided when each event starts
+size_t eventPhotoBytes[PHOTOS_PER_EVENT];            // size of photos a, b, c, d (0 = no photo)
+unsigned long eventPhotoNumbers[PHOTOS_PER_EVENT];   // their photo numbers
+
+bool sdSaveFailed = false;          // a file could not be saved during this event (card taken out?)
+unsigned long lastSdAttemptMs = 0;  // when the camera task last looked for a card
 
 // ============================ SWITCHING TO BROWSER MODE ======================
 // loop() sets stopRequested. The camera task finishes any event in progress,
@@ -179,16 +201,14 @@ bool createSessionFolder() {
   Serial.println("[SD] Creating a new session folder...");
 
   int sessionNumber = findHighestSessionNumber() + 1;
-  char path[24];
-  snprintf(path, sizeof(path), "/session_%03d", sessionNumber);  // %03d = 3 digits, e.g. 007
-  sessionFolder = path;
-  csvPath = sessionFolder + "/events.csv";
+  snprintf(sessionFolder, sizeof(sessionFolder), "/session_%03d", sessionNumber);  // %03d = 3 digits, e.g. 007
+  csvPath = String(sessionFolder) + "/events.csv";
 
   if (!SD.mkdir(sessionFolder)) {
-    Serial.printf("[SD] ERROR: could not create folder %s\n", sessionFolder.c_str());
+    Serial.printf("[SD] ERROR: could not create folder %s\n", sessionFolder);
     return false;
   }
-  Serial.printf("[SD] Created folder %s\n", sessionFolder.c_str());
+  Serial.printf("[SD] Created folder %s\n", sessionFolder);
 
   // Header row so the CSV opens nicely in Excel / Python.
   // file_a, file_b = before the trigger; file_c, file_d = after.
@@ -210,12 +230,14 @@ bool createSessionFolder() {
 }
 
 // Saves a block of JPEG bytes to a file. Returns true on success.
+// A failure also sets sdSaveFailed, so the camera task can check the card.
 bool saveJpegToSd(const String &path, const uint8_t *data, size_t length) {
   unsigned long startMs = millis();
 
   File file = SD.open(path, FILE_WRITE);
   if (!file) {
     Serial.printf("[SD] ERROR: could not create %s\n", path.c_str());
+    sdSaveFailed = true;
     return false;
   }
   size_t bytesWritten = file.write(data, length);
@@ -224,6 +246,7 @@ bool saveJpegToSd(const String &path, const uint8_t *data, size_t length) {
   if (bytesWritten != length) {
     Serial.printf("[SD] ERROR: %s - only wrote %u of %u bytes (card full?)\n",
                   path.c_str(), (unsigned)bytesWritten, (unsigned)length);
+    sdSaveFailed = true;
     return false;
   }
   Serial.printf("[SD] Saved %s (%u bytes, %lu ms)\n", path.c_str(), (unsigned)length, millis() - startMs);
@@ -241,12 +264,67 @@ bool appendEventToCsv() {
   File file = SD.open(csvPath, FILE_APPEND);  // FILE_APPEND = add to the end, keep old lines
   if (!file) {
     Serial.printf("[CSV] ERROR: could not open %s\n", csvPath.c_str());
+    sdSaveFailed = true;
     return false;
   }
   file.println(line);
   file.close();  // close right after writing
   Serial.printf("[CSV] Added to events.csv: %s\n", line.c_str());
   return true;
+}
+
+// =============================================================================
+//                           RUNNING WITHOUT AN SD CARD
+// =============================================================================
+
+// The one warning printed when there is no card (at start-up, or when a card
+// stops working)
+void printNoCardWarning() {
+  Serial.println("[SD] WARNING: No SD card: photos will NOT be saved, events will only print to Serial.");
+  Serial.printf("[SD]   Looking for a card every %lu s: insert one and saving starts by itself.\n",
+                SD_RETRY_INTERVAL_MS / 1000);
+}
+
+// Camera task, every 10 s while there is no card: tries to mount one. If that
+// works, it makes a new session folder, and the next events are saved again.
+void lookForSdCard() {
+  if (!mountSdCard(true)) {
+    return;  // still no card. Say nothing, so the Serial Monitor isn't flooded every 10 s.
+  }
+  if (!createSessionFolder()) {
+    Serial.println("[SD] A card was found, but it can't be used (full or write-protected?). Trying again in 10 s.");
+    unmountSdCard();
+    return;
+  }
+  Serial.printf("[SD] SD card found! From now on, events are saved to %s\n", sessionFolder);
+  if (SD.exists(CAMERA_SETTINGS_PATH)) {
+    Serial.printf("[SD] (The camera keeps the settings it started with. Press RESET to use %s.)\n",
+                  CAMERA_SETTINGS_PATH);
+  }
+}
+
+// Called at the end of an event in which a file couldn't be saved. The card
+// was probably taken out (or is full), so stop using it and go back to
+// looking for a card every 10 s. A card that comes back gets a NEW session folder.
+void stopSavingAfterSdError() {
+  Serial.println("[SD] Saving to the SD card failed (card taken out, or full?).");
+  printNoCardWarning();
+  unmountSdCard();
+  lastSdAttemptMs = millis();
+}
+
+// Without a card: one line with what events.csv would have held, e.g.
+//   [EVENT 01] NOT saved (no SD card). Trigger at 53210 ms | a: photo #25, 24817 bytes | b: ...
+void printEventSummary() {
+  Serial.printf("[EVENT %02d] NOT saved (no SD card). Trigger at %lu ms", eventNumber, eventTriggerMs);
+  for (int i = 0; i < PHOTOS_PER_EVENT; i++) {
+    if (eventPhotoBytes[i] == 0) {
+      Serial.printf(" | %c: none", 'a' + i);
+    } else {
+      Serial.printf(" | %c: photo #%lu, %u bytes", 'a' + i, eventPhotoNumbers[i], (unsigned)eventPhotoBytes[i]);
+    }
+  }
+  Serial.println();
 }
 
 // =============================================================================
@@ -344,17 +422,29 @@ void handleTrigger(const TriggerMessage &msg) {
   eventNumber++;
   eventTriggerMs = msg.timestampMs;
   eventInProgress = true;
-  afterPhotosSaved = 0;
+  afterPhotosTaken = 0;
+
+  // Decide ONCE whether this event is saved, so a card that appears halfway
+  // through doesn't leave a half-saved event
+  eventSavesToSd = sdCardReady;
+  sdSaveFailed = false;
 
   // Build the 4 file names: event_01_a.jpg ... event_01_d.jpg
   for (int i = 0; i < PHOTOS_PER_EVENT; i++) {
     char name[32];
     snprintf(name, sizeof(name), "event_%02d_%c.jpg", eventNumber, 'a' + i);
     eventFileNames[i] = name;
+    eventPhotoBytes[i] = 0;
+    eventPhotoNumbers[i] = 0;
   }
 
-  Serial.printf("[EVENT %02d] ACCEPTED. Saving %d 'before' photos to %s ...\n",
-                eventNumber, RING_SIZE, sessionFolder.c_str());
+  if (eventSavesToSd) {
+    Serial.printf("[EVENT %02d] ACCEPTED. Saving %d 'before' photos to %s ...\n",
+                  eventNumber, RING_SIZE, sessionFolder);
+  } else {
+    Serial.printf("[EVENT %02d] ACCEPTED, trigger at %lu ms. No SD card: the photos are NOT saved, "
+                  "only their details are printed.\n", eventNumber, msg.timestampMs);
+  }
 
   // Save the buffered photos, oldest first: a = oldest, b = newest.
   // When the ring is full, the oldest photo is in slot ringNextSlot.
@@ -369,10 +459,13 @@ void handleTrigger(const TriggerMessage &msg) {
     }
 
     Photo &photo = ring[(ringNextSlot + i) % RING_SIZE];
-    Serial.printf("[EVENT %02d] Before photo %d of %d = photo #%lu, taken %ld ms before the trigger\n",
-                  eventNumber, i + 1, RING_SIZE, photo.number, (long)(msg.timestampMs - photo.takenAtMs));
+    eventPhotoBytes[i] = photo.length;
+    eventPhotoNumbers[i] = photo.number;
+    Serial.printf("[EVENT %02d] Before photo %d of %d = photo #%lu, %u bytes, taken %ld ms before the trigger\n",
+                  eventNumber, i + 1, RING_SIZE, photo.number, (unsigned)photo.length,
+                  (long)(msg.timestampMs - photo.takenAtMs));
 
-    if (!saveJpegToSd(sessionFolder + "/" + eventFileNames[i], photo.data, photo.length)) {
+    if (eventSavesToSd && !saveJpegToSd(String(sessionFolder) + "/" + eventFileNames[i], photo.data, photo.length)) {
       eventFileNames[i] = "failed";  // record the failure in events.csv
     }
   }
@@ -382,22 +475,35 @@ void handleTrigger(const TriggerMessage &msg) {
 
 // Called by the camera task for each new photo while an event is in progress.
 // Saves it as the next "after" file (c, then d). After the last one, writes
-// the line to events.csv and ends the event.
+// the line to events.csv (or, without a card, prints the summary) and ends
+// the event.
 void saveAfterPhoto(const Photo &photo) {
-  int fileIndex = RING_SIZE + afterPhotosSaved;  // 2 -> 'c', 3 -> 'd'
+  int fileIndex = RING_SIZE + afterPhotosTaken;  // 2 -> 'c', 3 -> 'd'
+  eventPhotoBytes[fileIndex] = photo.length;
+  eventPhotoNumbers[fileIndex] = photo.number;
 
-  Serial.printf("[EVENT %02d] After photo %d of %d = photo #%lu, taken %ld ms after the trigger\n",
-                eventNumber, afterPhotosSaved + 1, AFTER_PHOTOS, photo.number,
+  Serial.printf("[EVENT %02d] After photo %d of %d = photo #%lu, %u bytes, taken %ld ms after the trigger\n",
+                eventNumber, afterPhotosTaken + 1, AFTER_PHOTOS, photo.number, (unsigned)photo.length,
                 (long)(photo.takenAtMs - eventTriggerMs));
 
-  if (!saveJpegToSd(sessionFolder + "/" + eventFileNames[fileIndex], photo.data, photo.length)) {
+  if (eventSavesToSd &&
+      !saveJpegToSd(String(sessionFolder) + "/" + eventFileNames[fileIndex], photo.data, photo.length)) {
     eventFileNames[fileIndex] = "failed";
   }
-  afterPhotosSaved++;
+  afterPhotosTaken++;
 
-  if (afterPhotosSaved >= AFTER_PHOTOS) {
-    appendEventToCsv();
+  if (afterPhotosTaken >= AFTER_PHOTOS) {
+    if (eventSavesToSd) {
+      appendEventToCsv();
+    } else {
+      printEventSummary();
+    }
     eventInProgress = false;
+
+    // A file couldn't be saved: the card was probably taken out
+    if (eventSavesToSd && sdSaveFailed) {
+      stopSavingAfterSdError();
+    }
 
     long cooldownLeftMs = (long)TRIGGER_COOLDOWN_MS - (long)(millis() - lastAcceptedTriggerMs);
     Serial.printf("[EVENT %02d] COMPLETE.", eventNumber);
@@ -459,6 +565,16 @@ void cameraTask(void *parameter) {
       Serial.println("[CAM] Running late (slow SD write?) - restarting the 2 s schedule from now.");
       nextPhotoMs = millis() + PHOTO_INTERVAL_MS;
     }
+
+    // No SD card? Look for one every 10 s. This happens right after a photo,
+    // so there are almost 2 s free before the next one, and never during an
+    // event. With no card, one look takes about 1 s. A trigger that arrives
+    // meanwhile waits in the queue with its time already stamped, and the
+    // "before" photos are already in the ring buffer, so nothing is lost.
+    if (!sdCardReady && !eventInProgress && millis() - lastSdAttemptMs >= SD_RETRY_INTERVAL_MS) {
+      lookForSdCard();
+      lastSdAttemptMs = millis();
+    }
   }
 }
 
@@ -476,7 +592,12 @@ void printStatus() {
   printBootInfo();
   Serial.println(" Mode           : RECORDING (WiFi OFF)");
   Serial.printf(" Uptime         : %lu ms\n", millis());
-  Serial.printf(" Session folder : %s\n", sessionFolder.c_str());
+  if (sdCardReady) {
+    Serial.printf(" Session folder : %s\n", sessionFolder);
+  } else {
+    Serial.printf(" SD card        : NONE - events are only printed, NOT saved (looking every %lu s)\n",
+                  SD_RETRY_INTERVAL_MS / 1000);
+  }
   Serial.printf(" Camera         : %s, %s\n", cameraSensorName(),
                 settingsFromFile ? "settings from /camera_settings.json" : "default settings");
   Serial.printf(" Photos taken   : %lu (ring buffer holds %d of %d)\n", photosTaken, ringCount, RING_SIZE);
@@ -551,14 +672,20 @@ void setupRecordingMode() {
   WiFi.mode(WIFI_OFF);
   Serial.printf("[WIFI] WiFi is OFF (WiFi.getMode() = %d, 0 means off).\n", (int)WiFi.getMode());
 
-  if (!mountSdCard()) {
-    haltWithError("SD card could not be mounted (see [SD] messages above).");
+  // SD card. If there is none (or it can't be used), keep going without it:
+  // the camera task looks for a card every 10 s.
+  if (mountSdCard() && !createSessionFolder()) {
+    Serial.println("[SD] The card mounted, but a session folder could not be made (card full or write-protected?).");
+    unmountSdCard();
   }
-  if (!createSessionFolder()) {
-    haltWithError("Could not create the session folder / events.csv on the SD card.");
+  if (!sdCardReady) {
+    printNoCardWarning();
+    Serial.println("[SD]   (If a card IS inserted: is it FAT32, and pushed all the way in?)");
   }
+  lastSdAttemptMs = millis();
 
-  // Camera settings: from /camera_settings.json if it exists, otherwise the defaults
+  // Camera settings: from /camera_settings.json if it exists, otherwise the
+  // defaults (also the defaults when there is no SD card)
   recordingSettings = defaultCameraSettings();
   settingsFromFile = loadCameraSettings(recordingSettings);
   if (!initCamera(recordingSettings)) {
@@ -599,7 +726,11 @@ void setupRecordingMode() {
   Serial.println();
   Serial.println("==============================================");
   Serial.printf(" RECORDING. Taking a photo every %lu s. WiFi is OFF.\n", PHOTO_INTERVAL_MS / 1000);
-  Serial.printf(" Saving events to %s\n", sessionFolder.c_str());
+  if (sdCardReady) {
+    Serial.printf(" Saving events to %s\n", sessionFolder);
+  } else {
+    Serial.println(" NO SD CARD: events are only printed here, NOT saved.");
+  }
   Serial.println(" Trigger an event: press BOOT, or type 't'.");
   Serial.println(" Type 's' for a status summary, 'b' to check the BOOT button.");
   Serial.println(" Type 'w' to switch to BROWSER mode (WiFi file browser), or 'a' to");

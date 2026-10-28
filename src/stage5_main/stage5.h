@@ -141,8 +141,8 @@ struct SensorLimits {
 
 // camera.cpp
 CameraSettings defaultCameraSettings();
-bool loadCameraSettings(CameraSettings &settings);        // false if the file is missing/unreadable
-bool saveCameraSettings(const CameraSettings &settings);  // false if writing failed
+bool loadCameraSettings(CameraSettings &settings);        // false if no card, or the file is missing/unreadable
+bool saveCameraSettings(const CameraSettings &settings);  // false if no card, or writing failed
 void clampCameraSettings(CameraSettings &settings);       // keeps every value inside the allowed range
 bool initCamera(CameraSettings &settings);                // start + apply settings + warm up
 void applyCameraSettings(const CameraSettings &settings); // change settings while the camera runs
@@ -162,9 +162,18 @@ void setButtonRole(ButtonRole role);
 void recheckBootButtonPin(const char *when);  // set GPIO 0 up again and print digitalRead(0)
 void printBootButtonState();                  // the 'b' command: GPIO 0 right now
 
+// =============================== SD CARD =====================================
+// Stage 5 keeps running WITHOUT an SD card (stage5_main.cpp):
+//   RECORDING mode: photos are not saved, events are only printed to Serial,
+//                   and the camera task looks for a card every 10 s.
+//   BROWSER mode:   the file pages say "No SD card inserted"; the camera
+//                   settings page still works, but can't save.
+extern volatile bool sdCardReady;      // true while a card is mounted and usable
+bool mountSdCard(bool quiet = false);  // tries ONCE to mount the card. quiet = don't print "Mounting..."
+void unmountSdCard();                  // SD.end() + sdCardReady = false
+
 // =========================== SHARED HELPERS ==================================
 // stage5_main.cpp
 void haltWithError(const String &message);
-bool mountSdCard();
 String formatSize(uint64_t bytes);
 void printBootInfo();  // one line: boot number + why the board (re)started

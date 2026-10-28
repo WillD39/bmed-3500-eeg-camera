@@ -11,6 +11,9 @@
 //   - the camera runs, so the settings page can take test photos
 //   - the web server, SD card and camera are all used from loop(), one thing
 //     at a time, so the SD card is never used by two tasks at once
+//   - with NO SD card, the file pages say "No SD card inserted". The camera
+//     settings page and test photos still work, but settings can't be saved.
+//     Insert a card and reload the page to use it.
 //
 // Web addresses this mode answers:
 //   /                          the top folder of the SD card
@@ -421,6 +424,9 @@ void printWebAddress() {
   }
   printBootInfo();
   Serial.println(" Nothing is being recorded in this mode.");
+  if (!sdCardReady) {
+    Serial.println(" No SD card: the file pages say \"No SD card inserted\" (reload after inserting one).");
+  }
   Serial.println(" Type 'i' to show this again, 'r' to go back to RECORDING mode,");
   Serial.printf(" 'a' to use the board's own network (%s), 'b' to check the BOOT button.\n", AP_NAME);
   Serial.println("==============================================");
@@ -530,6 +536,41 @@ void sendErrorPage(int code, const String &message) {
   Serial.printf("[WEB] Error %d: %s\n", code, message.c_str());
 }
 
+// Returns true if an SD card is mounted. If none is, it tries to mount one
+// first, so a card inserted while BROWSER mode runs is found when you reload
+// the page. (With no card, the try takes about 1 second.)
+bool ensureSdCard() {
+  if (sdCardReady) {
+    return true;
+  }
+  if (!mountSdCard(true)) {
+    return false;
+  }
+  cardTotalBytes = SD.totalBytes();
+  cardUsedBytes  = SD.usedBytes();
+  Serial.printf("[SD] SD card found: %s used of %s\n", formatSize(cardUsedBytes).c_str(),
+                formatSize(cardTotalBytes).c_str());
+  return true;
+}
+
+// The page shown instead of the file list when there is no SD card
+void sendNoCardPage() {
+  pageStart();
+  if (server.hasArg("msg")) {
+    pageAdd("<p class=\"notice\">" + htmlEscape(server.arg("msg")) + "</p>\n");
+  }
+  pageAdd("<h2>&#128193; No SD card inserted</h2>\n"
+          "<p>The board can't find an SD card, so there are no files to show.</p>\n"
+          "<p>The <a href=\"/camera\">Camera settings</a> page still works, including test photos, "
+          "but settings can't be saved without a card.</p>\n"
+          "<p class=\"info\">To use a card: push a FAT32 microSD card all the way into the slot on the "
+          "Sense board, then reload this page.</p>\n");
+  pageFinish();
+  if (PRINT_EVERY_REQUEST) {
+    Serial.println("[WEB] Sent the \"No SD card inserted\" page");
+  }
+}
+
 // =============================================================================
 //                        WEB PAGES: SD CARD FILES
 //                           (the same as Stage 4)
@@ -597,11 +638,23 @@ void handleFolderPage() {
     sendErrorPage(400, "Not a valid folder: " + folder);
     return;
   }
+  if (!ensureSdCard()) {
+    sendNoCardPage();
+    return;
+  }
 
   File dir = SD.open(folder);
   if (!dir || !dir.isDirectory()) {
     if (dir) {
       dir.close();
+    }
+    if (folder == "/") {
+      // Even the top folder can't be opened: the card was most likely taken
+      // out. Stop using it, so the next reload looks for a card again.
+      Serial.println("[SD] The SD card stopped working (taken out?).");
+      unmountSdCard();
+      sendNoCardPage();
+      return;
     }
     sendErrorPage(404, "Folder not found: " + folder);
     return;
@@ -677,6 +730,10 @@ void sendFileFromSd(bool asDownload) {
   String path = server.arg("path");  // e.g. "/session_001/event_01_a.jpg" (already decoded from %20 etc.)
   if (!isSafePath(path)) {
     sendErrorPage(400, "Not a valid file path: " + path);
+    return;
+  }
+  if (!sdCardReady) {
+    sendErrorPage(503, "No SD card inserted.");
     return;
   }
 
@@ -780,6 +837,10 @@ void handleDelete() {
   String path = server.arg("path");  // e.g. "/session_003" or "/session_003/event_01_a.jpg"
   String message;
 
+  if (!sdCardReady) {
+    goBackToFolder("/", "No SD card inserted - nothing was deleted.");
+    return;
+  }
   if (!isSafePath(path) || path == "/" || path.startsWith("/System Volume Information")) {
     message = "Not allowed to delete " + path;
   } else {
@@ -799,6 +860,11 @@ void handleDelete() {
 // POST /delete-sessions   (the "Delete all session folders" button on the top folder page)
 void handleDeleteAllSessions() {
   unsigned long startMs = millis();
+
+  if (!sdCardReady) {
+    goBackToFolder("/", "No SD card inserted - nothing was deleted.");
+    return;
+  }
 
   // First make a list of the session_NNN folders, then delete them
   std::vector<String> sessions;
@@ -957,6 +1023,9 @@ void handleCameraPage() {
     info += "Showing the <b>default</b> settings. Take a test photo to try them, and save them to keep them.";
   } else if (settingsLoadedFromFile) {
     info += "Started with the settings saved in " + String(CAMERA_SETTINGS_PATH) + ".";
+  } else if (!sdCardReady) {
+    info += "<b>No SD card inserted</b>, so the camera started with the default settings. Test photos work, "
+            "but settings can't be saved until a card is inserted.";
   } else {
     info += "There is no " + String(CAMERA_SETTINGS_PATH) + " yet, so the camera started with the default settings.";
   }
@@ -1111,6 +1180,15 @@ void handleSaveSettings() {
     applyCameraSettings(liveSettings);
   }
 
+  // No card? (ensureSdCard() also finds a card inserted since the page was opened)
+  if (!ensureSdCard()) {
+    Serial.println("[CAM] Can't save the camera settings: no SD card inserted.");
+    server.send(503, "text/plain",
+                "Can't save: no SD card inserted. The camera uses these settings until the board restarts, "
+                "but they are NOT saved, so RECORDING mode will start with the default settings.");
+    return;
+  }
+
   if (saveCameraSettings(liveSettings)) {
     settingsLoadedFromFile = true;
     cardUsedBytes = SD.usedBytes();  // the card has one more file now
@@ -1214,15 +1292,20 @@ void setupBrowserMode() {
   Serial.println(" The photo ring buffer is STOPPED: nothing is recorded in this mode.");
   Serial.println("----------------------------------------------");
 
-  if (!mountSdCard()) {
-    haltWithError("SD card could not be mounted (see [SD] messages above).");
+  // SD card. If there is none, keep going: the pages say "No SD card inserted".
+  if (mountSdCard()) {
+    cardTotalBytes = SD.totalBytes();
+    cardUsedBytes  = SD.usedBytes();
+    Serial.printf("[SD] %s used of %s\n", formatSize(cardUsedBytes).c_str(), formatSize(cardTotalBytes).c_str());
+  } else {
+    Serial.println("[SD] WARNING: No SD card: the file pages will say \"No SD card inserted\".");
+    Serial.println("[SD]   The camera settings page and test photos still work, but settings can't be saved.");
+    Serial.println("[SD]   Insert a card and reload the web page to use it.");
   }
-  cardTotalBytes = SD.totalBytes();
-  cardUsedBytes  = SD.usedBytes();
-  Serial.printf("[SD] %s used of %s\n", formatSize(cardUsedBytes).c_str(), formatSize(cardTotalBytes).c_str());
 
-  // Start the camera with the saved settings, so the settings page shows them
-  // and can take test photos. If it fails, the file browser still works.
+  // Start the camera with the saved settings (the defaults if there is no
+  // card), so the settings page shows them and can take test photos. If the
+  // camera fails, the file browser still works.
   liveSettings = defaultCameraSettings();
   settingsLoadedFromFile = loadCameraSettings(liveSettings);
   cameraReady = initCamera(liveSettings);
