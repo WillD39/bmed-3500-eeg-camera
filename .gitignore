@@ -6,3 +6,11 @@
 
 # Stage 4: your WiFi name + password (keep private)
 include/wifi_secrets.h
+
+# Stress study: participant recordings. NEVER commit participant data.
+data/
+
+# Python
+python/.venv/
+__pycache__/
+*.pyc

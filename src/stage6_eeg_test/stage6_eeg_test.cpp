@@ -4,11 +4,17 @@
 // (the camera, the SD card and WiFi are NOT used in this stage)
 //
 // What this program does:
-//   - Reads two EEG channels, 250 times per second each:
+//   - Reads two EEG channels:
 //         channel 1 (CH1) = pin A0 (also labeled D0) = GPIO 1
 //         channel 2 (CH2) = pin A1 (also labeled D1) = GPIO 2
-//     A hardware timer sets the pace, so the samples are exactly 4 ms apart,
-//     no matter how busy the rest of the program is.
+//     A hardware timer sets the pace, so the readings are evenly spaced, no
+//     matter how busy the rest of the program is.
+//   - OVERSAMPLING (anti-aliasing): the ADC reads each channel 2000 times per
+//     second, a sharp digital low-pass filter removes everything above 80 Hz,
+//     and then only every 8th value is kept: 250 samples per second per
+//     channel for everything else. This stops mains hum harmonics (180, 240,
+//     300 Hz ...) from "folding" into the EEG band, which the amp board's
+//     slow analog filter can't prevent (see OVERSAMPLE_FACTOR below).
 //   - Shows the data in one of these output modes. Type the letter in the
 //     Serial Monitor (or in Teleplot) and press Enter:
 //       p = PLOT       both channels, for a serial plotter (Teleplot)
@@ -21,15 +27,21 @@
 //         instead of the pins, to test the code without the amp boards.
 //     s = switch the fake sine between 10 Hz and 20 Hz.
 //     h = print the menu again.
+//   - b <low Hz> <high Hz> <order> [notch Hz] = FILTER for plot mode, e.g.
+//     "b 0.5 40 4 60" = band-pass 0.5 - 40 Hz, order 4, plus a 60 Hz notch
+//     (order 0 = band-pass off; no 4th number or 0 = notch off). Plot mode
+//     then sends the filtered signal too. The slider page
+//     tools/stage6_live_plot.html sends this command for you (see the README).
 //
 // How the pieces talk to each other:
 //
-//   hardware timer         samplingTask (high priority)       loop()
-//   --------------         ----------------------------       ------
-//   an interrupt   ----->  wakes up, reads both pins   ----->  takes the samples out of
-//   every 4 ms     wakes   (or makes a fake sample),   QUEUE   the queue, then plots them,
-//                  the     puts one Sample in the              analyzes them (FFT), or
-//                  task    queue                               measures the noise
+//   hardware timer         samplingTask (high priority)         loop()
+//   --------------         ----------------------------         ------
+//   an interrupt   ----->  wakes up, reads both pins,    ----->  takes the samples out of
+//   every 0.5 ms   wakes   runs them through the anti-   QUEUE   the queue, then plots them,
+//                  the     aliasing low-pass; every 8th          analyzes them (FFT), or
+//                  task    time, puts one Sample in the          measures the noise
+//                          queue (= every 4 ms)
 //
 // Why not read the pins inside the timer interrupt itself? An interrupt must
 // finish in a few microseconds, and analogReadMilliVolts() is not allowed
@@ -46,6 +58,10 @@
 #include <esp_random.h>           // esp_random(): random numbers for the fake signal's noise
 #include <freertos/queue.h>       // FreeRTOS queues (FreeRTOS is the multitasking system on the ESP32)
 #include <arduinoFFT.h>           // Fast Fourier Transform (downloaded by PlatformIO, see lib_deps)
+#include <esp_sleep.h>            // deep sleep (for the sleep switch)
+#include <driver/rtc_io.h>        // keeps the sleep switch's pull-up on during deep sleep
+#include "bandpass_filter.h"      // our Butterworth band-pass filter (in this folder)
+#include "notch_filter.h"         // our 60 Hz notch filter (in this folder)
 
 // The hardware timer functions used below were changed in version 3.0 of the
 // ESP32 Arduino core. Stop with a clear message on an older version.
@@ -62,12 +78,34 @@ const uint8_t EEG_CH1_PIN = A0;  // channel 1
 const uint8_t EEG_CH2_PIN = A1;  // channel 2
 
 // ---------------------------- Sampling ---------------------------------------
-const int SAMPLE_RATE_HZ = 250;  // samples per second, per channel
+// Samples per second, per channel, that the rest of the program gets (plot,
+// FFT, filters, noise test). The ADC itself runs OVERSAMPLE_FACTOR times faster.
+const int SAMPLE_RATE_HZ = 250;
 
-// How many quick ADC readings are averaged into each sample. 1 = one reading
-// per sample (the plain ADC). Try 4 or 8 to see if averaging lowers the noise.
-// Each reading takes some microseconds, so keep it small.
+// How many quick ADC readings are averaged into each ADC reading. With
+// oversampling, keep this at 1 (the anti-aliasing filter already averages).
 const int ADC_READS_PER_SAMPLE = 1;
+
+// ---------------------------- Oversampling (anti-aliasing) -------------------
+// The ADC can only tell frequencies apart up to HALF its sampling rate. Above
+// that, a frequency "folds" (aliases) down to a lower one: sampled 250 times
+// per second, 240 Hz looks exactly like 10 Hz, and 180 Hz like 70 Hz. Mains
+// hum has harmonics at 120, 180, 240, 300 Hz ..., and the amp board's analog
+// filter only rolls off slowly (about 10 dB per decade), so they reach the ADC.
+// Once folded into the EEG band, no filter can ever remove them.
+//
+// The fix, in software: read the ADC OVERSAMPLE_FACTOR times faster (here
+// 2000 per second), so frequencies up to 1000 Hz arrive as themselves. A
+// sharp digital low-pass (ANTI_ALIAS_CUTOFF_HZ, ANTI_ALIAS_ORDER) removes
+// everything above 80 Hz, and then only every OVERSAMPLE_FACTOR-th value is
+// kept, which gives the 250 samples per second used everywhere else. Only what
+// is above 1000 Hz can still fold, and the hum has little up there.
+//   8  -> ADC at 2000/s (safe default)      16 -> ADC at 4000/s (folding only above 2000 Hz)
+//   1  -> off: the ADC runs at 250/s, like before
+// The 'h' status shows "late" readings if the board can't keep up.
+const int OVERSAMPLE_FACTOR = 8;
+const float ANTI_ALIAS_CUTOFF_HZ = 80.0;  // keeps 0 - 60 Hz unchanged (the notch removes 60 Hz later)
+const int ANTI_ALIAS_ORDER = 8;           // very steep: 240 Hz is shrunk about 10,000 times (-79 dB)
 
 // --------------------- Voltage divider + gain --------------------------------
 // Each amp board output goes through its own voltage divider before the pin:
@@ -92,7 +130,7 @@ const float AMP_GAIN = 1990.0;
 const float TOTAL_GAIN = AMP_GAIN * DIVIDER_RATIO;  // = 1990 x 0.667 = 1326.7
 
 // ---------------------------- Plot mode (p) ----------------------------------
-// true  = Teleplot format, one value per line:   >CH1_mV:12.34
+// true  = Teleplot format, one value per line:   >CH1_mV:<time in ms>:12.34
 // false = Arduino IDE Serial Plotter format:     CH1_mV:12.34,CH2_mV:-5.67
 const bool PLOT_FOR_TELEPLOT = true;
 
@@ -100,6 +138,20 @@ const bool PLOT_FOR_TELEPLOT = true;
 // about 1670 mV) so only the EEG wiggles are left. The average follows
 // roughly the last DC_AVERAGE_SECONDS of signal.
 const float DC_AVERAGE_SECONDS = 2.0;
+
+// ---------------------------- Filter (b) -------------------------------------
+// A band-pass filter, plus an optional notch that removes 60 Hz mains hum.
+// Only changes what plot mode sends: when a filter is on, plot mode sends the
+// filtered signal as well (CH1_filt_mV, CH2_filt_mV). Frequency mode and the
+// noise test always use the unfiltered signal. Change it while running with
+//     b <low Hz> <high Hz> <order> [notch Hz]    e.g.  b 0.5 40 4 60
+// (or the sliders on the page).
+const float FILTER_START_LOW_HZ   = 0.5;
+const float FILTER_START_HIGH_HZ  = 40.0;
+const int   FILTER_START_ORDER    = 0;     // 0 = the band-pass is OFF at start-up
+const float FILTER_START_NOTCH_HZ = 0.0;   // 0 = the notch is OFF at start-up (60 = on)
+const float FILTER_MIN_LOW_HZ     = 0.1;   // the lowest low cutoff allowed
+const float NOTCH_Q               = 10.0;  // notch width = notch Hz / Q (60 / 10 = 6 Hz wide)
 
 // ---------------------------- Frequency mode (f) -----------------------------
 const int FFT_WINDOW_MS = 2000;  // analyze the last 2 s of signal...
@@ -155,6 +207,19 @@ const float FAKE_NOISE_RMS_MV     = 5.0;     // random noise added to each chann
 const float FAKE_FREQ_1_HZ        = 10.0;    // the fake sine starts at this frequency...
 const float FAKE_FREQ_2_HZ        = 20.0;    // ...and 's' switches it to this one (and back)
 
+// ---------------------------- Sleep switch (charge only) ---------------------
+// A toggle switch between SLEEP_SWITCH_PIN and GND puts the board into DEEP
+// SLEEP: the program stops and the chip uses almost no power. A battery on
+// the XIAO's BAT pads still charges from USB-C, because the charger chip does
+// that by itself. Open the switch again and the program starts from the beginning.
+//   switch open   -> pin reads HIGH (internal pull-up) -> program RUNS
+//   switch closed -> pin reads LOW  (connected to GND) -> DEEP SLEEP
+// With no switch wired, the pin stays HIGH, so the program simply runs.
+// D3 = GPIO 4. Only GPIO 0 - 21 can wake the ESP32-S3, so D6/D7 can't be used.
+const bool USE_SLEEP_SWITCH = true;
+const uint8_t SLEEP_SWITCH_PIN = D3;
+const unsigned long SLEEP_SWITCH_DEBOUNCE_MS = 200;  // must stay closed this long (ignores switch bounce)
+
 // ---------------------------- Other ------------------------------------------
 // The output mode right after start-up. MODE_QUIET keeps the menu on screen.
 // (Change it to MODE_PLOT to start plotting without typing anything.)
@@ -177,6 +242,7 @@ const uint8_t CHANNEL_PINS[CHANNEL_COUNT] = {EEG_CH1_PIN, EEG_CH2_PIN};
 const char *const CHANNEL_NAMES[CHANNEL_COUNT] = {"CH1", "CH2"};
 const char *const CHANNEL_PIN_NAMES[CHANNEL_COUNT] = {"A0", "A1"};
 
+const int ADC_SAMPLE_RATE_HZ = SAMPLE_RATE_HZ * OVERSAMPLE_FACTOR;          // 2000 ADC readings/s per channel
 const int WINDOW_SAMPLES     = SAMPLE_RATE_HZ * FFT_WINDOW_MS / 1000;       // 500 samples = 2 s
 const int HOP_SAMPLES        = SAMPLE_RATE_HZ * FFT_EVERY_MS / 1000;        // 125 samples = 0.5 s
 const int NOISE_TEST_SAMPLES = SAMPLE_RATE_HZ * NOISE_TEST_SECONDS;         // 2500 samples = 10 s
@@ -188,11 +254,13 @@ static_assert(FFT_SIZE >= WINDOW_SAMPLES, "FFT_SIZE must be at least SAMPLE_RATE
 static_assert(SAMPLE_RATE_HZ > 2 * (LINE_FREQ_HZ + 2),
               "SAMPLE_RATE_HZ must be more than twice LINE_FREQ_HZ, or 60 Hz noise can't be measured");
 static_assert(ADC_READS_PER_SAMPLE >= 1, "ADC_READS_PER_SAMPLE must be 1 or more");
+static_assert(OVERSAMPLE_FACTOR >= 1 && OVERSAMPLE_FACTOR <= 32, "OVERSAMPLE_FACTOR must be 1 to 32");
 
 // ============================== SAMPLES + QUEUE ==============================
 
 // One sample = one reading of both channels, taken at the same timer tick
 struct Sample {
+  uint32_t tick;            // which ADC timer tick it was taken at (/ ADC_SAMPLE_RATE_HZ = its time in s)
   float mV[CHANNEL_COUNT];  // voltage at each ADC pin, in millivolts. mV[0] = CH1, mV[1] = CH2
   bool fake;                // true if the fake-signal generator made it
 };
@@ -208,7 +276,11 @@ volatile bool useFakeSignal = false;              // set by 'g'
 volatile float fakeFrequencyHz = FAKE_FREQ_1_HZ;  // set by 's'
 volatile uint32_t samplesTaken = 0;               // samples made since start-up
 volatile uint32_t droppedSamples = 0;             // samples lost because the queue was full
-volatile uint32_t lateSamples = 0;                // timer ticks samplingTask was too late for
+volatile uint32_t lateSamples = 0;                // ADC timer ticks samplingTask was too late for
+
+// The anti-aliasing low-pass filters, one per channel, running at the full ADC
+// rate. Only samplingTask uses them.
+BandpassFilter antiAlias[CHANNEL_COUNT];
 
 // ============================== LOOP() STATE =================================
 // Everything below is only used by loop() (and the functions it calls).
@@ -222,6 +294,25 @@ bool fakeAtSecondFrequency = false;
 // Plot mode: the DC average of each channel
 float dcAverageMv[CHANNEL_COUNT];
 bool dcAverageStarted = false;
+
+// The band-pass filter, one per channel. Its input is the signal minus a fixed
+// offset (the first reading after the filter starts), so the filter doesn't
+// begin with a big 1670 mV jump. The filter's high-pass removes the rest.
+BandpassFilter bandpass[CHANNEL_COUNT];
+NotchFilter notch[CHANNEL_COUNT];
+float filterOffsetMv[CHANNEL_COUNT];
+bool filterOffsetSet = false;
+float filteredMv[CHANNEL_COUNT] = {0.0f, 0.0f};  // the latest filtered value of each channel
+
+// The 'b' command has numbers after it ("b 1 40 4" + Enter). While they arrive,
+// the characters are collected here instead of being treated as commands.
+bool readingFilterCommand = false;
+char filterCommandText[48];
+int filterCommandLength = 0;
+unsigned long lastFilterCharMs = 0;
+
+// Plot points not sent because the laptop wasn't reading (see printPlotLine)
+uint32_t plotPointsSkipped = 0;
 
 // The last 2 s of each channel, in a ring buffer (the newest sample overwrites
 // the oldest one). The frequency mode analyzes this.
@@ -289,8 +380,9 @@ const char *levelHint(float mV) {
 //                      SAMPLING (timer interrupt + task)
 // =============================================================================
 
-// THE TIMER INTERRUPT. The hardware timer calls this every 4 ms. It only
-// "notifies" (wakes up) samplingTask, which does the actual reading.
+// THE TIMER INTERRUPT. The hardware timer calls this ADC_SAMPLE_RATE_HZ times
+// per second (every 0.5 ms). It only "notifies" (wakes up) samplingTask,
+// which does the actual reading.
 // ARDUINO_ISR_ATTR keeps this function in fast memory, as interrupts need.
 void ARDUINO_ISR_ATTR onSampleTimer() {
   BaseType_t higherPriorityTaskWoken = pdFALSE;
@@ -340,8 +432,14 @@ void makeFakeSample(Sample &sample) {
 }
 
 // THE SAMPLING TASK. Runs forever: sleeps until the timer interrupt wakes it,
-// takes one sample of both channels, and puts it in the queue for loop().
+// reads both channels and runs them through the anti-aliasing low-pass. Every
+// OVERSAMPLE_FACTOR-th time, it puts one Sample in the queue for loop().
 void samplingTask(void *parameter) {
+  uint32_t tickCount = 0;                         // ADC timer ticks since sampling started
+  int readingsUntilNextSample = OVERSAMPLE_FACTOR;
+  float smoothedMv[CHANNEL_COUNT] = {0.0f, 0.0f};  // the anti-aliasing filters' latest outputs
+  bool startFiltersAtSignal = true;               // set the filters to the first reading's level
+
   while (true) {
     // Sleep until the timer interrupt notifies us. The answer is how many
     // notifications (timer ticks) arrived since last time: normally 1. More
@@ -350,14 +448,39 @@ void samplingTask(void *parameter) {
     if (ticks > 1) {
       lateSamples = lateSamples + (ticks - 1);
     }
+    tickCount += ticks;
+
+    bool fake = useFakeSignal;
+    if (fake) {
+      startFiltersAtSignal = true;  // when the real signal comes back, start from its level
+    } else {
+      // Read both channels at the full ADC rate and low-pass them
+      for (int ch = 0; ch < CHANNEL_COUNT; ch++) {
+        float mV = readPinMilliVolts(CHANNEL_PINS[ch]);
+        if (startFiltersAtSignal) {
+          antiAlias[ch].settleAt(mV);  // otherwise the output would slowly rise from 0 mV
+        }
+        smoothedMv[ch] = antiAlias[ch].process(mV);
+      }
+      startFiltersAtSignal = false;
+    }
+
+    // Keep only every OVERSAMPLE_FACTOR-th value ("decimation"). The low-pass
+    // above has already removed everything that could fold into the band.
+    readingsUntilNextSample--;
+    if (readingsUntilNextSample > 0) {
+      continue;
+    }
+    readingsUntilNextSample = OVERSAMPLE_FACTOR;
 
     Sample sample;
-    sample.fake = useFakeSignal;
-    if (sample.fake) {
-      makeFakeSample(sample);
+    sample.tick = tickCount;
+    sample.fake = fake;
+    if (fake) {
+      makeFakeSample(sample);  // made directly at 250/s (it has nothing that could fold)
     } else {
       for (int ch = 0; ch < CHANNEL_COUNT; ch++) {
-        sample.mV[ch] = readPinMilliVolts(CHANNEL_PINS[ch]);
+        sample.mV[ch] = smoothedMv[ch];
       }
     }
     samplesTaken = samplesTaken + 1;
@@ -367,6 +490,51 @@ void samplingTask(void *parameter) {
     if (xQueueSend(sampleQueue, &sample, 0) != pdTRUE) {
       droppedSamples = droppedSamples + 1;
     }
+  }
+}
+
+// =============================================================================
+//                    SLEEP SWITCH (deep sleep while charging)
+// =============================================================================
+
+bool sleepSwitchIsOn() {
+  return USE_SLEEP_SWITCH && digitalRead(SLEEP_SWITCH_PIN) == LOW;  // LOW = closed to GND
+}
+
+// Stops everything and goes into deep sleep. Never returns: when the switch is
+// opened, the chip wakes up and the program starts again from setup().
+void goToDeepSleep() {
+  Serial.println();
+  Serial.println("[SLEEP] Sleep switch is ON: going into deep sleep. The program stops; a battery still");
+  Serial.println("[SLEEP] charges from USB-C. Open the switch to start again. (The USB serial port");
+  Serial.println("[SLEEP] disappears while the board sleeps, so open the switch before uploading.)");
+  Serial.flush();  // wait until the message has been sent
+  delay(100);
+  if (sampleTimer != NULL) {
+    timerStop(sampleTimer);  // no more ADC readings
+  }
+
+  // Wake up when the pin goes HIGH (switch opened). The pin's pull-up must stay
+  // on during sleep, otherwise an open switch would leave the pin floating.
+  esp_sleep_enable_ext0_wakeup((gpio_num_t)SLEEP_SWITCH_PIN, 1);
+  rtc_gpio_pullup_en((gpio_num_t)SLEEP_SWITCH_PIN);
+  rtc_gpio_pulldown_dis((gpio_num_t)SLEEP_SWITCH_PIN);
+  esp_deep_sleep_start();
+}
+
+// Called from loop(): goes to sleep once the switch has been closed for 200 ms
+void checkSleepSwitch() {
+  static bool wasOn = false;
+  static unsigned long onSinceMs = 0;
+  if (!sleepSwitchIsOn()) {
+    wasOn = false;
+    return;
+  }
+  if (!wasOn) {
+    wasOn = true;
+    onSinceMs = millis();
+  } else if (millis() - onSinceMs >= SLEEP_SWITCH_DEBOUNCE_MS) {
+    goToDeepSleep();
   }
 }
 
@@ -391,10 +559,43 @@ void setupAdc() {
     Serial.printf("[ADC]   %s (%s, GPIO %d) reads %4.0f mV: %s\n", CHANNEL_NAMES[ch], CHANNEL_PIN_NAMES[ch],
                   (int)CHANNEL_PINS[ch], mV, levelHint(mV));
   }
+
+  // How long does one reading take? With oversampling, both channels are read
+  // ADC_SAMPLE_RATE_HZ times per second, so this tells how busy that keeps the CPU.
+  const int TIMING_READS = 200;
+  unsigned long startUs = micros();
+  for (int i = 0; i < TIMING_READS; i++) {
+    readPinMilliVolts(CHANNEL_PINS[i % CHANNEL_COUNT]);
+  }
+  float readUs = (micros() - startUs) / (float)TIMING_READS;
+  float busyPercent = readUs * CHANNEL_COUNT * ADC_SAMPLE_RATE_HZ / 10000.0f;  // % of one CPU core
+  Serial.printf("[ADC]   One reading takes about %.1f us. Reading both channels %d times/s keeps one CPU core "
+                "about %.0f%% busy.\n", readUs, ADC_SAMPLE_RATE_HZ, busyPercent);
+  if (busyPercent > 60.0f) {
+    Serial.println("[ADC]   WARNING: that's a lot. If 'h' shows late readings, lower OVERSAMPLE_FACTOR.");
+  }
 }
 
 // Creates the queue and the sampling task, then starts the hardware timer.
 void startSampling() {
+  // The anti-aliasing low-pass filters (low cutoff 0 = low-pass only). With
+  // OVERSAMPLE_FACTOR 1 there is nothing to protect, so they are left off.
+  int antiAliasOrder = (OVERSAMPLE_FACTOR > 1) ? ANTI_ALIAS_ORDER : 0;
+  for (int ch = 0; ch < CHANNEL_COUNT; ch++) {
+    if (!antiAlias[ch].configure(ADC_SAMPLE_RATE_HZ, 0.0f, ANTI_ALIAS_CUTOFF_HZ, antiAliasOrder)) {
+      haltWithError("ANTI_ALIAS_CUTOFF_HZ must be below half of the ADC rate, and ANTI_ALIAS_ORDER 1 to 8.");
+    }
+  }
+  if (antiAliasOrder > 0) {
+    Serial.printf("[ADC] Oversampling x%d: the ADC runs at %d/s per channel, a %.0f Hz low-pass (order %d) "
+                  "removes what could fold, then every %dth value is kept -> %d samples/s.\n",
+                  OVERSAMPLE_FACTOR, ADC_SAMPLE_RATE_HZ, ANTI_ALIAS_CUTOFF_HZ, ANTI_ALIAS_ORDER,
+                  OVERSAMPLE_FACTOR, SAMPLE_RATE_HZ);
+  } else {
+    Serial.printf("[ADC] Oversampling OFF: the ADC runs at %d/s. Hum above %d Hz will fold into the EEG band.\n",
+                  SAMPLE_RATE_HZ, SAMPLE_RATE_HZ / 2);
+  }
+
   Serial.println("[TASK] Step 2: Creating the sample queue and the sampling task...");
   sampleQueue = xQueueCreate(SAMPLE_QUEUE_LENGTH, sizeof(Sample));
   if (sampleQueue == NULL) {
@@ -414,9 +615,10 @@ void startSampling() {
 
   Serial.println("[TIMER] Step 3: Starting the hardware timer...");
   // The timer counts 1,000,000 times per second (once per microsecond). Its
-  // "alarm" goes off every 4000 counts = 4 ms = 250 times per second.
+  // "alarm" goes off every 500 counts = 0.5 ms = 2000 times per second (the
+  // ADC rate; with OVERSAMPLE_FACTOR 1 it is every 4 ms = 250 times per second).
   const uint32_t TIMER_COUNTS_PER_SECOND = 1000000;
-  const uint32_t countsPerSample = (TIMER_COUNTS_PER_SECOND + SAMPLE_RATE_HZ / 2) / SAMPLE_RATE_HZ;  // rounded
+  const uint32_t countsPerSample = (TIMER_COUNTS_PER_SECOND + ADC_SAMPLE_RATE_HZ / 2) / ADC_SAMPLE_RATE_HZ;  // rounded
 
   sampleTimer = timerBegin(TIMER_COUNTS_PER_SECOND);
   if (sampleTimer == NULL) {
@@ -426,13 +628,15 @@ void startSampling() {
   timerAlarm(sampleTimer, countsPerSample, true, 0);  // true = repeat forever, 0 = no limit on repeats
   timerStartMs = millis();
 
-  Serial.printf("[TIMER] OK: one sample every %lu us = %.2f samples/s per channel.\n",
+  Serial.printf("[TIMER] OK: one ADC reading every %lu us = %.2f readings/s per channel.\n",
                 (unsigned long)countsPerSample, (float)TIMER_COUNTS_PER_SECOND / countsPerSample);
 }
 
 // =============================================================================
 //                       MENU + STATUS (h, and at start-up)
 // =============================================================================
+String filterDescription();  // further down, in the FILTER section
+
 void printHelp() {
   float secondsRunning = (millis() - timerStartMs) / 1000.0f;
 
@@ -441,8 +645,12 @@ void printHelp() {
   Serial.println(" STAGE 6: EEG AMPLIFIER TEST BENCH");
   Serial.println("==================================================================");
   Serial.printf(" Channels      : CH1 = A0 (GPIO %d), CH2 = A1 (GPIO %d)\n", (int)EEG_CH1_PIN, (int)EEG_CH2_PIN);
-  Serial.printf(" Sampling      : %d samples/s per channel (hardware timer), %d ADC read(s) per sample\n",
-                SAMPLE_RATE_HZ, ADC_READS_PER_SAMPLE);
+  if (OVERSAMPLE_FACTOR > 1) {
+    Serial.printf(" Sampling      : ADC %d/s -> %.0f Hz anti-aliasing low-pass -> every %dth kept = %d samples/s\n",
+                  ADC_SAMPLE_RATE_HZ, ANTI_ALIAS_CUTOFF_HZ, OVERSAMPLE_FACTOR, SAMPLE_RATE_HZ);
+  } else {
+    Serial.printf(" Sampling      : %d samples/s per channel (no oversampling)\n", SAMPLE_RATE_HZ);
+  }
   Serial.printf(" Gain          : total %.1f = amp %.0f x divider %.3f (%.0fk top / %.0fk bottom)\n", TOTAL_GAIN,
                 AMP_GAIN, DIVIDER_RATIO, DIVIDER_R_TOP_OHMS / 1000, DIVIDER_R_BOTTOM_OHMS / 1000);
   Serial.printf(" Signal source : %s\n", sourceDescription().c_str());
@@ -455,6 +663,16 @@ void printHelp() {
   } else {
     Serial.println(" Measured rate : (just started - type h again in a few seconds to see it)");
   }
+  Serial.printf(" Filter        : %s%s\n", filterDescription().c_str(),
+                (bandpass[0].isOn() || notch[0].isOn()) ? " (plot mode only)" : "");
+  if (USE_SLEEP_SWITCH) {
+    Serial.printf(" Sleep switch  : D3 (GPIO %d) - open = run, closed to GND = deep sleep (charge only)\n",
+                  (int)SLEEP_SWITCH_PIN);
+  }
+  if (plotPointsSkipped > 0) {
+    Serial.printf(" Plot points   : %lu skipped because the laptop wasn't reading\n",
+                  (unsigned long)plotPointsSkipped);
+  }
   Serial.println("------------------------------------------------------------------");
   Serial.println(" Type a letter and press Enter:");
   Serial.println("   p = PLOT mode       both channels for a serial plotter (DC removed, mV)");
@@ -465,6 +683,7 @@ void printHelp() {
   Serial.printf("   s = FAKE FREQUENCY  switch the fake sine between %.0f Hz and %.0f Hz\n", FAKE_FREQ_1_HZ,
                 FAKE_FREQ_2_HZ);
   Serial.println("   h = HELP            show this menu again");
+  Serial.println("   b = FILTER          b <low Hz> <high Hz> <order> [notch Hz], e.g. b 0.5 40 4 60");
   Serial.println("==================================================================");
   Serial.println();
 }
@@ -489,16 +708,147 @@ void updateDcAverage(const Sample &sample) {
   dcAverageStarted = true;
 }
 
-// Prints one sample for the plotter: each channel minus its DC average, in mV.
+// Prints one sample for the plotter: each channel minus its DC average, in mV,
+// and, when the band-pass filter is on, the filtered value of each channel.
 void printPlotLine(const Sample &sample) {
+  // If the laptop isn't reading (Serial Monitor / Teleplot / the page closed),
+  // the output buffer fills up, and printing would make loop() wait up to 2 s
+  // for each line, so new samples would be lost. Instead, skip this plot point.
+  const int MOST_BYTES_PER_PLOT_POINT = 160;
+  if (Serial.availableForWrite() < MOST_BYTES_PER_PLOT_POINT) {
+    plotPointsSkipped++;
+    return;
+  }
+
   float ch1 = sample.mV[0] - dcAverageMv[0];
   float ch2 = sample.mV[1] - dcAverageMv[1];
+  bool filterOn = bandpass[0].isOn() || notch[0].isOn();
+
   if (PLOT_FOR_TELEPLOT) {
-    // Teleplot: every line that starts with ">" is "name:value" for the graph
-    Serial.printf(">CH1_mV:%.2f\n>CH2_mV:%.2f\n", ch1, ch2);
+    // Teleplot: every line that starts with ">" is "name:time:value" for the
+    // graph. The time (ms since sampling started) is when the sample was
+    // TAKEN. Without it, Teleplot uses the time each line ARRIVES at the
+    // laptop, and USB delivers lines in bursts, which makes a smooth sine
+    // look spiky, with straight lines across the gaps between bursts.
+    double timeMs = sample.tick * 1000.0 / ADC_SAMPLE_RATE_HZ;
+    Serial.printf(">CH1_mV:%.1f:%.2f\n>CH2_mV:%.1f:%.2f\n", timeMs, ch1, timeMs, ch2);
+    if (filterOn) {
+      Serial.printf(">CH1_filt_mV:%.1f:%.2f\n>CH2_filt_mV:%.1f:%.2f\n", timeMs, filteredMv[0], timeMs,
+                    filteredMv[1]);
+    }
   } else {
     // Arduino IDE Serial Plotter: "name:value" pairs separated by commas
-    Serial.printf("CH1_mV:%.2f,CH2_mV:%.2f\n", ch1, ch2);
+    if (filterOn) {
+      Serial.printf("CH1_mV:%.2f,CH2_mV:%.2f,CH1_filt_mV:%.2f,CH2_filt_mV:%.2f\n", ch1, ch2, filteredMv[0],
+                    filteredMv[1]);
+    } else {
+      Serial.printf("CH1_mV:%.2f,CH2_mV:%.2f\n", ch1, ch2);
+    }
+  }
+}
+
+// =============================================================================
+//                          BAND-PASS FILTER (b)
+// =============================================================================
+
+// Runs every sample through the band-pass, then the notch (in every mode, so
+// the filters have settled by the time you start plotting). A filter that is
+// off passes the signal through unchanged.
+void updateFilter(const Sample &sample) {
+  for (int ch = 0; ch < CHANNEL_COUNT; ch++) {
+    if (!filterOffsetSet) {
+      filterOffsetMv[ch] = sample.mV[ch];  // the first reading becomes the "zero"
+    }
+    float bandPassed = bandpass[ch].process(sample.mV[ch] - filterOffsetMv[ch]);
+    filteredMv[ch] = notch[ch].process(bandPassed);
+  }
+  filterOffsetSet = true;
+}
+
+// Sets both channels' filters. order 0 = band-pass off, notchHz 0 = notch off.
+// Returns false if the numbers don't make sense (then nothing changes).
+bool setFilter(float lowHz, float highHz, int order, float notchHz) {
+  BandpassFilter testBandpass;
+  NotchFilter testNotch;
+  if (!testBandpass.configure(SAMPLE_RATE_HZ, lowHz, highHz, order) ||
+      !testNotch.configure(SAMPLE_RATE_HZ, notchHz, NOTCH_Q)) {
+    return false;
+  }
+  for (int ch = 0; ch < CHANNEL_COUNT; ch++) {
+    bandpass[ch].configure(SAMPLE_RATE_HZ, lowHz, highHz, order);  // also clears its memory
+    notch[ch].configure(SAMPLE_RATE_HZ, notchHz, NOTCH_Q);
+  }
+  filterOffsetSet = false;  // take a new "zero" from the next reading
+  return true;
+}
+
+// One line describing the filters, e.g. "band-pass 0.5 - 40.0 Hz, order 4 + 60 Hz notch"
+String filterDescription() {
+  String text;
+  if (bandpass[0].isOn()) {
+    text = "band-pass " + String(bandpass[0].lowHz(), 1) + " - " + String(bandpass[0].highHz(), 1) +
+           " Hz, order " + String(bandpass[0].order());
+  }
+  if (notch[0].isOn()) {
+    if (text.length() > 0) {
+      text += " + ";
+    }
+    text += String(notch[0].notchHz(), 0) + " Hz notch";
+  }
+  return text.length() > 0 ? text : String("OFF");
+}
+
+// Handles "b <low Hz> <high Hz> <order> [notch Hz]", e.g. "b 0.5 40 4 60".
+// 'text' is everything after the b. Numbers may be separated by spaces or commas.
+void applyFilterCommand(const char *text) {
+  // Read up to 4 numbers
+  double numbers[4];
+  int found = 0;
+  const char *p = text;
+  while (found < 4) {
+    while (*p == ' ' || *p == ',' || *p == '\t') {
+      p++;  // skip spaces and commas
+    }
+    char *end;
+    double value = strtod(p, &end);  // reads one number; 'end' = where it stopped
+    if (end == p) {
+      break;  // no number here
+    }
+    numbers[found++] = value;
+    p = end;
+  }
+  if (found < 3) {
+    Serial.println("[FILTER] Type  b <low Hz> <high Hz> <order> [notch Hz]  and press Enter, e.g.  b 0.5 40 4 60");
+    Serial.println("[FILTER] (order 0 = band-pass off; leave out the notch, or 0, for no notch)");
+    return;
+  }
+
+  float lowHz = numbers[0];
+  float highHz = numbers[1];
+  int order = (int)lround(numbers[2]);
+  float notchHz = (found == 4 && numbers[3] > 0) ? numbers[3] : 0.0f;
+  float maxHighHz = 0.45f * SAMPLE_RATE_HZ;  // must stay below half the sample rate
+
+  if (order <= 0) {
+    order = 0;  // band-pass off: the cutoffs don't matter
+  } else {
+    order = constrain(order, 1, BandpassFilter::MAX_ORDER);
+    lowHz = max(lowHz, FILTER_MIN_LOW_HZ);
+    highHz = min(highHz, maxHighHz);
+  }
+  if (notchHz >= SAMPLE_RATE_HZ / 2.0f) {
+    Serial.printf("[FILTER] Not changed: the notch must be below %.0f Hz.\n", SAMPLE_RATE_HZ / 2.0f);
+    return;
+  }
+  if (!setFilter(lowHz, highHz, order, notchHz)) {
+    Serial.printf("[FILTER] Not changed: the low cutoff must be below the high cutoff (%.1f - %.1f Hz), "
+                  "and both between %.1f and %.1f Hz.\n", lowHz, highHz, FILTER_MIN_LOW_HZ, maxHighHz);
+    return;
+  }
+  if (order == 0 && notchHz == 0.0f) {
+    Serial.println("[FILTER] OFF. Plot mode sends only the unfiltered signal.");
+  } else {
+    Serial.printf("[FILTER] ON: %s (plot mode only).\n", filterDescription().c_str());
   }
 }
 
@@ -812,6 +1162,11 @@ void clearStoredSignal() {
   historyCount = 0;
   samplesSinceLastFft = 0;
   dcAverageStarted = false;
+  for (int ch = 0; ch < CHANNEL_COUNT; ch++) {
+    bandpass[ch].reset();
+    notch[ch].reset();
+  }
+  filterOffsetSet = false;
   if (outputMode == MODE_NOISE_TEST) {
     Serial.println("[NOISE] The signal source changed - starting the recording again.");
     resetNoiseTotals();
@@ -827,6 +1182,7 @@ void processSample(const Sample &sample) {
 
   // These run in every mode, so switching modes gives results right away
   updateDcAverage(sample);
+  updateFilter(sample);
   addToHistory(sample);
 
   switch (outputMode) {
@@ -856,8 +1212,8 @@ void reportSamplingProblems() {
     lastDropped = dropped;
   }
   if (late != lastLate) {
-    Serial.printf("[WARNING] %lu sample(s) were late: the sampling task missed timer ticks. "
-                  "Try a lower ADC_READS_PER_SAMPLE or SAMPLE_RATE_HZ.\n",
+    Serial.printf("[WARNING] %lu ADC reading(s) were late: the sampling task missed timer ticks. "
+                  "Try a lower OVERSAMPLE_FACTOR or ADC_READS_PER_SAMPLE.\n",
                   (unsigned long)(late - lastLate));
     lastLate = late;
   }
@@ -933,12 +1289,39 @@ void switchFakeFrequency() {
   Serial.println();
 }
 
-// Reads the letters typed in the Serial Monitor (or Teleplot's send box)
+// Called when a 'b' command is complete (Enter, or a pause in typing)
+void finishFilterCommand() {
+  filterCommandText[filterCommandLength] = '\0';
+  readingFilterCommand = false;
+  applyFilterCommand(filterCommandText);
+}
+
+// Reads the letters typed in the Serial Monitor (or Teleplot's send box, or
+// sent by the slider page)
 void handleSerialCommands() {
   while (Serial.available() > 0) {
-    char c = tolower(Serial.read());  // 'P' works the same as 'p'
-    if (c != '\0' && strchr("pfnxgsh?", c) != NULL) {
+    char c = Serial.read();
+
+    // In the middle of a "b <low> <high> <order>" command: collect the numbers
+    if (readingFilterCommand) {
+      if (c == '\n' || c == '\r') {
+        finishFilterCommand();
+      } else if (filterCommandLength < (int)sizeof(filterCommandText) - 1) {
+        filterCommandText[filterCommandLength++] = c;
+        lastFilterCharMs = millis();
+      }
+      continue;
+    }
+
+    c = tolower(c);  // 'P' works the same as 'p'
+    if (c != '\0' && strchr("pfnxgsh?b", c) != NULL) {
       anyCommandTyped = true;  // they know the commands now, so no more reminders
+    }
+    if (c == 'b') {
+      readingFilterCommand = true;  // the numbers follow
+      filterCommandLength = 0;
+      lastFilterCharMs = millis();
+      continue;
     }
     switch (c) {
       case 'p': startPlotMode();       break;
@@ -952,13 +1335,32 @@ void handleSerialCommands() {
       default:  break;  // anything else (like the Enter key) is ignored
     }
   }
+
+  // A 'b' command with no Enter at the end (some programs send none): use it
+  // once nothing more has arrived for 1.5 s
+  if (readingFilterCommand && millis() - lastFilterCharMs > 1500) {
+    finishFilterCommand();
+  }
 }
 
 // =============================================================================
 //                               SETUP + LOOP
 // =============================================================================
 void setup() {
+  // Room for 4 KB of output waiting to go to the laptop (the default is 256
+  // bytes), so a burst of plot lines never has to wait. Must come before begin().
+  Serial.setTxBufferSize(4096);
   Serial.begin(115200);
+
+  // Sleep switch: if it is ON at power-up (or when waking up), go straight
+  // back to sleep, so a board that is only being charged never runs.
+  if (USE_SLEEP_SWITCH) {
+    pinMode(SLEEP_SWITCH_PIN, INPUT_PULLUP);  // open switch = HIGH
+    delay(SLEEP_SWITCH_DEBOUNCE_MS);
+    if (sleepSwitchIsOn()) {
+      goToDeepSleep();
+    }
+  }
 
   // Wait (up to 5 s) for the USB Serial connection, then a bit longer for the
   // Serial Monitor to attach, so the start-up messages are not lost.
@@ -976,6 +1378,9 @@ void setup() {
   Serial.println("[SD] The SD card is not used in this stage. It works the same with or without a card.");
 
   setupAdc();
+  if (!setFilter(FILTER_START_LOW_HZ, FILTER_START_HIGH_HZ, FILTER_START_ORDER, FILTER_START_NOTCH_HZ)) {
+    Serial.println("[FILTER] The FILTER_START_... settings don't make sense - starting with the filter OFF.");
+  }
   startSampling();
   printHelp();
 
@@ -1005,4 +1410,5 @@ void loop() {
 
   reportSamplingProblems();
   printQuietReminder();
+  checkSleepSwitch();
 }

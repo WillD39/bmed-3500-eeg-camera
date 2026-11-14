@@ -1,0 +1,992 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EEG Live Plot</title>
+<!--
+  Stage 6 live plot + band-pass filter sliders.
+  Talks to the XIAO over USB with the Web Serial API (Chrome or Edge only).
+  Start it with tools/start_live_plot.bat - Chrome only allows USB access from
+  a web address (http://localhost), not from a file opened by double-click.
+  Add ?demo to the address to try the page with made-up data, without a board.
+  The board must run Stage 6 with PLOT_FOR_TELEPLOT = true.
+-->
+<style>
+  :root {
+    --bg: #f4f6f9; --panel: #ffffff; --text: #1c2230; --muted: #5b6474; --border: #d8dde5;
+    --accent: #1f6feb; --accent-text: #ffffff; --danger: #c62828; --ok: #2b8a3e;
+    --grid: #e7eaf0; --raw: #9aa3b2; --ch1: #e8590c; --ch2: #1971c2; --band: rgba(31, 111, 235, 0.12);
+    --notice-bg: #fff4e5; --notice-border: #f0c48a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #13161b; --panel: #1b1f26; --text: #e5e8ee; --muted: #9aa3b2; --border: #2d333d;
+      --accent: #4c8dff; --accent-text: #0b0f16; --danger: #ff6b6b; --ok: #51cf66;
+      --grid: #272c35; --raw: #5c6575; --ch1: #ff8c42; --ch2: #5aa2ff; --band: rgba(76, 141, 255, 0.16);
+      --notice-bg: #2b2213; --notice-border: #6b5328;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); }
+  header h1 { font-size: 18px; margin: 0; }
+  header h1 span { font-weight: 400; color: var(--muted); font-size: 14px; margin-left: 6px; }
+  .conn { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-left: auto; }
+  .status { color: var(--muted); }
+  .status.on { color: var(--ok); font-weight: 600; }
+  button { font: inherit; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel); color: var(--text); cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .notice { margin: 12px 16px 0; padding: 10px 14px; border-radius: 8px; background: var(--notice-bg); border: 1px solid var(--notice-border); }
+  main { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 16px; padding: 16px; }
+  @media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); } }
+  aside { display: flex; flex-direction: column; gap: 16px; }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+  .panel h2 { font-size: 14px; margin: 0 0 10px; }
+  .slider { margin: 10px 0; }
+  .slider .row { display: flex; justify-content: space-between; align-items: baseline; }
+  .slider output { font-variant-numeric: tabular-nums; font-weight: 600; }
+  .slider input[type=range] { width: 100%; margin: 4px 0 0; accent-color: var(--accent); }
+  .small { font-size: 12px; color: var(--muted); }
+  .presets, .buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .presets button, .buttons button { padding: 4px 9px; font-size: 13px; }
+  canvas { display: block; width: 100%; }
+  #response { height: 150px; margin-top: 10px; }
+  .hint { margin: 6px 0 0; font-size: 12px; color: var(--muted); }
+  .view label { display: flex; align-items: center; gap: 6px; margin: 6px 0; }
+  .view select { font: inherit; padding: 2px 4px; background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 4px; }
+  form.send { display: flex; gap: 6px; margin-top: 10px; }
+  form.send input { flex: 1; min-width: 0; font: inherit; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
+  .plots { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  .chart-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin-bottom: 6px; }
+  .chart-head strong { font-size: 14px; }
+  .legend { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
+  .legend i { display: inline-block; width: 16px; height: 3px; border-radius: 2px; }
+  .values { margin-left: auto; font-variant-numeric: tabular-nums; font-size: 12px; color: var(--muted); }
+  .chart canvas { height: 240px; }
+  .chart-row { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 14px; }
+  .chart-row.no-spec { grid-template-columns: minmax(0, 1fr); }
+  .chart-row.no-spec .spec { display: none; }
+  @media (max-width: 1300px) { .chart-row { grid-template-columns: minmax(0, 1fr); } }
+  .spec-info { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; min-height: 1.4em; margin-bottom: 2px; }
+  .console-head { display: flex; align-items: center; justify-content: space-between; }
+  .console-head h2 { margin: 0; }
+  pre#console { margin: 8px 0 0; height: 220px; overflow: auto; font: 12px/1.35 ui-monospace, Consolas, monospace; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px; white-space: pre; }
+</style>
+</head>
+<body>
+<header>
+  <h1>EEG Live Plot<span>Stage 6 test bench</span></h1>
+  <div class="conn">
+    <label class="small"><input type="checkbox" id="allPorts"> list all serial ports</label>
+    <button id="connectBtn" class="primary">Connect to XIAO</button>
+    <span id="status" class="status">Not connected</span>
+  </div>
+</header>
+<div id="notice" class="notice" hidden></div>
+
+<main>
+  <aside>
+    <section class="panel">
+      <h2>Filter (runs on the XIAO)</h2>
+      <label><input type="checkbox" id="filterOn" checked> Band-pass on</label><br>
+      <label><input type="checkbox" id="notchOn" checked> 60 Hz notch (removes mains hum)</label>
+      <div class="slider">
+        <div class="row"><label for="low">Low cutoff</label><output id="lowOut"></output></div>
+        <input type="range" id="low" min="0.1" max="30" step="0.1" value="0.5">
+      </div>
+      <div class="slider">
+        <div class="row"><label for="high">High cutoff</label><output id="highOut"></output></div>
+        <input type="range" id="high" min="1" max="100" step="0.5" value="40">
+      </div>
+      <div class="slider">
+        <div class="row"><label for="order">Order (edge steepness)</label><output id="orderOut"></output></div>
+        <input type="range" id="order" min="1" max="8" step="1" value="4">
+      </div>
+      <div class="presets" id="presets">
+        <button data-low="0.5" data-high="40" data-order="4" data-notch="1"><b>Clean EEG</b> (0.5–40 + notch)</button>
+        <button data-low="0.5" data-high="40">EEG 0.5–40</button>
+        <button data-low="0.5" data-high="4">Delta</button>
+        <button data-low="4" data-high="8">Theta</button>
+        <button data-low="8" data-high="12">Alpha</button>
+        <button data-low="12" data-high="30">Beta</button>
+        <button data-low="30" data-high="40">Gamma</button>
+      </div>
+      <canvas id="response" aria-label="Filter response: how much of each frequency is kept"></canvas>
+      <p class="hint" id="responseText"></p>
+    </section>
+
+    <section class="panel">
+      <h2>Board</h2>
+      <div class="buttons">
+        <button data-cmd="p">Plot (p)</button>
+        <button data-cmd="x">Stop (x)</button>
+        <button data-cmd="f">Frequency (f)</button>
+        <button data-cmd="n">Noise test (n)</button>
+        <button data-cmd="g">Fake signal on/off (g)</button>
+        <button data-cmd="s">Fake 10 ↔ 20 Hz (s)</button>
+        <button data-cmd="h">Status (h)</button>
+      </div>
+      <form class="send" id="sendForm">
+        <input id="sendText" placeholder="Any command, e.g. b 0.5 40 4 60" autocomplete="off">
+        <button type="submit">Send</button>
+      </form>
+      <p class="hint">Frequency and noise-test results appear under "Messages from the board". The filter only changes the plot; f and n always use the unfiltered signal.</p>
+    </section>
+
+    <section class="panel view">
+      <h2>View</h2>
+      <label>Time window
+        <select id="windowSel">
+          <option value="1">1 s</option><option value="2" selected>2 s</option>
+          <option value="5">5 s</option><option value="10">10 s</option>
+        </select>
+      </label>
+      <label>Y scale
+        <select id="scaleSel">
+          <option value="0" selected>Auto</option><option value="50">±50 mV</option>
+          <option value="100">±100 mV</option><option value="250">±250 mV</option>
+          <option value="500">±500 mV</option><option value="1000">±1000 mV</option>
+          <option value="2000">±2000 mV</option>
+        </select>
+      </label>
+      <label><input type="checkbox" id="showSpec" checked> Show spectrum (FFT)</label>
+      <label>FFT window
+        <select id="fftWindowSel">
+          <option value="0" selected>Same as time window</option><option value="1">1 s</option>
+          <option value="2">2 s</option><option value="5">5 s</option><option value="10">10 s</option>
+        </select>
+      </label>
+      <label>FFT range
+        <select id="fftRangeSel">
+          <option value="40">0–40 Hz</option><option value="70" selected>0–70 Hz</option>
+          <option value="125">0–125 Hz</option>
+        </select>
+      </label>
+      <label>FFT scale
+        <select id="fftScaleSel"><option value="log" selected>Log</option><option value="linear">Linear</option></select>
+      </label>
+      <p class="hint">A longer FFT window shows finer detail (resolution = 1 ÷ window, so 5 s → 0.2 Hz) but reacts more slowly. For a 1 Hz signal, use 5 or 10 s.</p>
+      <label><input type="checkbox" id="showRaw" checked> Show unfiltered (gray)</label>
+      <label><input type="checkbox" id="showFilt" checked> Show filtered (color)</label>
+      <label><input type="checkbox" id="showCh2" checked> Show CH2 (A1)</label>
+      <button id="pauseBtn">Pause</button>
+    </section>
+  </aside>
+
+  <section class="plots">
+    <div class="panel chart">
+      <div class="chart-head">
+        <strong>CH1 (A0)</strong>
+        <span class="legend"><i style="background: var(--raw)"></i>unfiltered</span>
+        <span class="legend"><i style="background: var(--ch1)"></i>filtered</span>
+        <span class="values" id="ch1Vals"></span>
+      </div>
+      <div class="chart-row">
+        <canvas id="chart1"></canvas>
+        <div class="spec"><div class="spec-info" id="spec1Info"></div><canvas id="spec1"></canvas></div>
+      </div>
+    </div>
+    <div class="panel chart" id="ch2Box">
+      <div class="chart-head">
+        <strong>CH2 (A1)</strong>
+        <span class="legend"><i style="background: var(--raw)"></i>unfiltered</span>
+        <span class="legend"><i style="background: var(--ch2)"></i>filtered</span>
+        <span class="values" id="ch2Vals"></span>
+      </div>
+      <div class="chart-row">
+        <canvas id="chart2"></canvas>
+        <div class="spec"><div class="spec-info" id="spec2Info"></div><canvas id="spec2"></canvas></div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="console-head"><h2>Messages from the board</h2><button id="clearConsole">Clear</button></div>
+      <pre id="console"></pre>
+    </div>
+  </section>
+</main>
+
+<script>
+"use strict";
+
+// ============================== SETTINGS ====================================
+const SAMPLE_RATE_HZ = 250;      // must match SAMPLE_RATE_HZ in stage6_eeg_test.cpp
+const ESPRESSIF_USB_VENDOR_ID = 0x303a;
+const KEEP_SECONDS = 12;          // plot data kept in memory (longest window is 10 s)
+const CONSOLE_MAX_LINES = 600;
+const FILTER_SEND_EVERY_MS = 150; // while a slider moves, send the filter at most this often
+const LINE_FREQ_HZ = 60;          // mains frequency: marked on the response, and where the notch goes
+const NOTCH_Q = 10;               // must match NOTCH_Q in stage6_eeg_test.cpp
+
+// ============================== PAGE STATE ==================================
+const $ = (id) => document.getElementById(id);
+const DEMO = new URLSearchParams(location.search).has("demo");
+
+let port = null, reader = null, writer = null, readLoopDone = null;
+let keepReading = false;
+let setupTimer = null;
+let lastModeCommand = "p";        // re-sent if the board restarts
+const encoder = new TextEncoder();
+
+const SERIES = ["CH1_mV", "CH1_filt_mV", "CH2_mV", "CH2_filt_mV"];
+const data = {};
+SERIES.forEach((n) => (data[n] = { t: [], v: [] }));
+let latestT = -Infinity;          // newest sample time (s, from the board)
+let lastDataWallMs = 0;           // performance.now() when the last plot value arrived
+let valuesThisSecond = 0, valuesPerSecond = 0;
+const latest = {};
+
+let paused = false, dirty = true;
+const view = { windowSec: 2, fixedScale: 0, showRaw: true, showFilt: true, showCh2: true };
+const yRange = { chart1: {}, chart2: {} };
+
+// Spectrum (FFT) view. windowSel 0 = use the time plot's window.
+const fftView = { show: true, windowSel: 0, maxHz: 70, log: true };
+const SPEC_EVERY_MS = 250;        // recalculate the spectrum 4 times per second
+const EEG_BANDS = [["δ", 0.5, 4], ["θ", 4, 8], ["α", 8, 12], ["β", 12, 30], ["γ", 30, 40]];
+const spectra = { CH1: null, CH2: null };
+let specDirty = true, lastSpecMs = 0;
+
+const consoleLines = [];
+let consoleDirty = false;
+
+// ============================== HELPERS =====================================
+function showNotice(html) { const n = $("notice"); n.innerHTML = html; n.hidden = !html; }
+function logLine(text) {
+  // Keep only the newest [FILTER] confirmation while a slider is being dragged
+  if (text.startsWith("[FILTER]") && consoleLines.length && consoleLines[consoleLines.length - 1].startsWith("[FILTER]")) {
+    consoleLines[consoleLines.length - 1] = text;
+  } else {
+    consoleLines.push(text);
+    if (consoleLines.length > CONSOLE_MAX_LINES) consoleLines.splice(0, consoleLines.length - CONSOLE_MAX_LINES);
+  }
+  consoleDirty = true;
+}
+window.addEventListener("error", (e) => logLine("[page error] " + e.message));
+
+function lowerBound(arr, x) {
+  let lo = 0, hi = arr.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (arr[mid] < x) lo = mid + 1; else hi = mid; }
+  return lo;
+}
+function niceStep(range, maxTicks) {
+  const raw = range / maxTicks, mag = Math.pow(10, Math.floor(Math.log10(raw))), norm = raw / mag;
+  return (norm < 1.5 ? 1 : norm < 3 ? 2 : norm < 7 ? 5 : 10) * mag;
+}
+function cssColors() {
+  const s = getComputedStyle(document.documentElement);
+  const g = (n) => s.getPropertyValue(n).trim();
+  return { text: g("--text"), muted: g("--muted"), grid: g("--grid"), raw: g("--raw"), ch1: g("--ch1"),
+           ch2: g("--ch2"), band: g("--band"), accent: g("--accent"), danger: g("--danger") };
+}
+let colors = cssColors();
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { colors = cssColors(); dirty = true; drawResponse(); });
+
+function prepCanvas(cv) {
+  const dpr = window.devicePixelRatio || 1, r = cv.getBoundingClientRect();
+  const w = Math.max(60, r.width), h = Math.max(60, r.height);
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+    cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  }
+  const ctx = cv.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { ctx, w, h };
+}
+
+// ============================== FILTER CONTROLS =============================
+function filterSettings() {
+  return { on: $("filterOn").checked, notch: $("notchOn").checked, low: parseFloat($("low").value),
+           high: parseFloat($("high").value), order: parseInt($("order").value, 10) };
+}
+// e.g. "b 0.5 40.0 4 60" = band-pass 0.5 - 40 Hz, order 4, 60 Hz notch (0 = off)
+function filterCommand() {
+  const f = filterSettings();
+  return `b ${f.low.toFixed(1)} ${f.high.toFixed(1)} ${f.on ? f.order : 0} ${f.notch ? LINE_FREQ_HZ : 0}\n`;
+}
+
+// How much of frequency f the notch keeps: the exact response of the
+// "Audio EQ Cookbook" notch in notch_filter.h
+function notchGain(f) {
+  const w0 = 2 * Math.PI * LINE_FREQ_HZ / SAMPLE_RATE_HZ, alpha = Math.sin(w0) / (2 * NOTCH_Q);
+  const a0 = 1 + alpha, b0 = 1 / a0, b1 = -2 * Math.cos(w0) / a0, b2 = b0, a1 = b1, a2 = (1 - alpha) / a0;
+  const w = 2 * Math.PI * f / SAMPLE_RATE_HZ, c1 = Math.cos(w), s1 = Math.sin(w), c2 = Math.cos(2 * w), s2 = Math.sin(2 * w);
+  const numRe = b0 + b1 * c1 + b2 * c2, numIm = -(b1 * s1 + b2 * s2);
+  const denRe = 1 + a1 * c1 + a2 * c2, denIm = -(a1 * s1 + a2 * s2);
+  return Math.hypot(numRe, numIm) / Math.hypot(denRe, denIm);
+}
+// Band-pass (if on) x notch (if on)
+function totalGain(f, s) {
+  return (s.on ? filterGain(f, s.low, s.high, s.order) : 1) * (s.notch ? notchGain(f) : 1);
+}
+
+// How much of frequency f the board's filter keeps (1 = all of it). This is
+// the exact response of a Butterworth high-pass + low-pass made with the
+// bilinear transform, like bandpass_filter.h.
+function filterGain(f, low, high, order) {
+  if (f <= 0 || f >= SAMPLE_RATE_HZ / 2) return 0;
+  const w = Math.tan(Math.PI * f / SAMPLE_RATE_HZ);
+  const wl = Math.tan(Math.PI * low / SAMPLE_RATE_HZ), wh = Math.tan(Math.PI * high / SAMPLE_RATE_HZ);
+  const highPass = 1 / Math.sqrt(1 + Math.pow(wl / w, 2 * order));
+  const lowPass = 1 / Math.sqrt(1 + Math.pow(w / wh, 2 * order));
+  return highPass * lowPass;
+}
+
+function updateFilterLabels() {
+  const f = filterSettings();
+  $("lowOut").textContent = f.low.toFixed(1) + " Hz";
+  $("highOut").textContent = f.high.toFixed(1) + " Hz";
+  $("orderOut").textContent = f.order + (f.order === 1 ? " (gentle)" : f.order >= 6 ? " (very sharp)" : "");
+  ["low", "high", "order"].forEach((id) => ($(id).disabled = !f.on));
+  const t = $("responseText");
+  if (!f.on && !f.notch) { t.textContent = "Filter off: the plot shows only the unfiltered signal."; return; }
+  const pct = (g) => (g * 100 >= 1 ? (g * 100).toFixed(1) : (g * 100).toPrecision(2)) + "%";
+  const dB = (g) => (20 * Math.log10(Math.max(g, 1e-9))).toFixed(1) + " dB";
+  // The mains is never exactly 60.000 Hz, so judge the hum 0.05 Hz off
+  const g60 = totalGain(LINE_FREQ_HZ + 0.05, f);
+  let text = f.on ? `Keeps ${f.low.toFixed(1)}–${f.high.toFixed(1)} Hz (−3 dB at each cutoff). ` : "Notch only. ";
+  text += `${LINE_FREQ_HZ} Hz hum is shrunk to ${pct(g60)} (${dB(g60)})`;
+  text += f.notch ? ", on top of what the amp board's own filter removes." : ". Tick the notch to remove much more.";
+  if (f.on) {
+    const mid = Math.sqrt(f.low * f.high);
+    text += ` Middle of the band (${mid.toFixed(1)} Hz) keeps ${pct(totalGain(mid, f))}.`;
+  }
+  t.textContent = text;
+}
+
+// Gain (dB) against frequency, log scale 0.1 - 125 Hz
+function drawResponse() {
+  const { ctx, w, h } = prepCanvas($("response"));
+  const c = colors, f = filterSettings();
+  const left = 34, right = 8, top = 6, bottom = 18, pw = w - left - right, ph = h - top - bottom;
+  const fMin = 0.1, fMax = SAMPLE_RATE_HZ / 2, dbMin = -60, dbMax = 5;
+  const X = (hz) => left + (Math.log10(hz) - Math.log10(fMin)) / (Math.log10(fMax) - Math.log10(fMin)) * pw;
+  const Y = (db) => top + (dbMax - db) / (dbMax - dbMin) * ph;
+  ctx.clearRect(0, 0, w, h);
+  ctx.font = "10px system-ui, sans-serif"; ctx.lineWidth = 1;
+
+  if (f.on) { ctx.fillStyle = c.band; ctx.fillRect(X(f.low), top, X(f.high) - X(f.low), ph); }
+
+  ctx.strokeStyle = c.grid; ctx.fillStyle = c.muted; ctx.textAlign = "right"; ctx.textBaseline = "middle";
+  for (const db of [0, -20, -40, -60]) {
+    const y = Math.round(Y(db)) + 0.5;
+    ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(left + pw, y); ctx.stroke();
+    ctx.fillText(db + " dB", left - 3, y);
+  }
+  ctx.textAlign = "center"; ctx.textBaseline = "top";
+  for (const hz of [0.1, 1, 10, 100]) {
+    const x = Math.round(X(hz)) + 0.5;
+    ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, top + ph); ctx.stroke();
+    ctx.fillText(hz + " Hz", Math.min(Math.max(x, left + 14), left + pw - 14), top + ph + 4);
+  }
+  // Mains frequency marker
+  ctx.setLineDash([3, 3]); ctx.strokeStyle = c.danger;
+  const xl = Math.round(X(LINE_FREQ_HZ)) + 0.5;
+  ctx.beginPath(); ctx.moveTo(xl, top); ctx.lineTo(xl, top + ph); ctx.stroke(); ctx.setLineDash([]);
+  ctx.fillStyle = c.danger; ctx.textAlign = "right"; ctx.fillText(LINE_FREQ_HZ + " Hz", xl - 3, top + 2);
+
+  // The response curve (extra points around 60 Hz so the narrow notch shows)
+  const freqs = [];
+  for (let i = 0; i <= 300; i++) freqs.push(fMin * Math.pow(fMax / fMin, i / 300) * (i === 300 ? 0.9999 : 1));
+  if (f.notch) for (let hz = LINE_FREQ_HZ - 5; hz <= LINE_FREQ_HZ + 5; hz += 0.05) freqs.push(hz);
+  freqs.sort((a, b) => a - b);
+  ctx.strokeStyle = c.accent; ctx.lineWidth = 2; ctx.beginPath();
+  freqs.forEach((hz, i) => {
+    const db = Math.max(dbMin, 20 * Math.log10(Math.max(totalGain(hz, f), 1e-9)));
+    i === 0 ? ctx.moveTo(X(hz), Y(db)) : ctx.lineTo(X(hz), Y(db));
+  });
+  ctx.stroke();
+}
+
+let filterTimer = null, lastFilterSendMs = -1e9;
+function onFilterChanged() {
+  updateFilterLabels();
+  drawResponse();
+  saveSettings();  // presets change the sliders without an "input" event, so save here too
+  clearTimeout(filterTimer);
+  const wait = FILTER_SEND_EVERY_MS - (performance.now() - lastFilterSendMs);
+  if (wait <= 0) sendFilter(); else filterTimer = setTimeout(sendFilter, wait);
+}
+function sendFilter() { lastFilterSendMs = performance.now(); send(filterCommand()); }
+
+$("low").addEventListener("input", () => {
+  const low = parseFloat($("low").value), high = parseFloat($("high").value);
+  if (low >= high - 0.4) $("high").value = Math.min(100, low + 0.5);   // keep low below high
+  onFilterChanged();
+});
+$("high").addEventListener("input", () => {
+  const low = parseFloat($("low").value), high = parseFloat($("high").value);
+  if (high <= low + 0.4) $("low").value = Math.max(0.1, high - 0.5);
+  onFilterChanged();
+});
+$("order").addEventListener("input", onFilterChanged);
+$("filterOn").addEventListener("change", onFilterChanged);
+$("notchOn").addEventListener("change", onFilterChanged);
+$("presets").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  $("low").value = b.dataset.low; $("high").value = b.dataset.high; $("filterOn").checked = true;
+  if (b.dataset.order) $("order").value = b.dataset.order;
+  if (b.dataset.notch) $("notchOn").checked = true;
+  onFilterChanged();
+});
+
+// ============================== REMEMBERED SETTINGS =========================
+// The filter and view settings are saved in this browser (localStorage), so
+// reloading the page keeps them. If the browser blocks storage, the page still
+// works; it just starts with the defaults.
+const STORAGE_KEY = "stage6LivePlotSettings";
+const SAVED_CONTROLS = ["filterOn", "notchOn", "low", "high", "order", "windowSel", "scaleSel", "showSpec",
+                        "fftWindowSel", "fftRangeSel", "fftScaleSel", "showRaw", "showFilt", "showCh2", "allPorts"];
+let restoringSettings = false;
+
+function saveSettings() {
+  if (restoringSettings) return;
+  try {
+    const saved = {};
+    SAVED_CONTROLS.forEach((id) => { const el = $(id); saved[id] = el.type === "checkbox" ? el.checked : el.value; });
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
+  } catch (e) { /* storage blocked: settings just aren't remembered */ }
+}
+
+// Puts the saved values back, then lets EVERY control's own handler react,
+// exactly as if it had been changed by hand. That also matters when nothing
+// was saved: after a reload, browsers often refill dropdowns and checkboxes by
+// themselves without telling the page, so the page must read what they show.
+function restoreSettings() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null"); } catch (e) { saved = null; }
+  restoringSettings = true;
+  SAVED_CONTROLS.forEach((id) => {
+    const el = $(id);
+    if (saved && id in saved) {
+      if (el.type === "checkbox") el.checked = !!saved[id]; else el.value = saved[id];
+    }
+    el.dispatchEvent(new Event(el.type === "range" ? "input" : "change"));
+  });
+  restoringSettings = false;
+  saveSettings();  // so what is saved matches what is shown
+}
+
+// ============================== SERIAL ======================================
+async function send(text) {
+  if (restoringSettings) return true;  // nothing to send while the page is loading its settings
+  if (DEMO) { logLine("(demo) would send: " + text.trim()); return true; }
+  if (!writer) return false;
+  try { await writer.write(encoder.encode(text)); return true; }
+  catch (e) { logLine("[page] Could not send: " + e.message); return false; }
+}
+
+// Sent after connecting, and again if the board restarts: the filter, then the mode
+function sendSetup() { send(filterCommand()); send(lastModeCommand + "\n"); }
+function scheduleSetup(ms) { clearTimeout(setupTimer); setupTimer = setTimeout(sendSetup, ms); }
+
+function clearData() {
+  SERIES.forEach((n) => { data[n].t.length = 0; data[n].v.length = 0; });
+  latestT = -Infinity; yRange.chart1 = {}; yRange.chart2 = {}; dirty = true;
+}
+
+function addPoint(name, t, v) {
+  const s = data[name];
+  if (!s) return;  // a name this page doesn't plot
+  s.t.push(t); s.v.push(v);
+  if (s.t.length > SAMPLE_RATE_HZ * KEEP_SECONDS * 1.3) {
+    const cut = lowerBound(s.t, t - KEEP_SECONDS);
+    s.t.splice(0, cut); s.v.splice(0, cut);
+  }
+}
+
+// One line from the board. Plot lines look like  >CH1_mV:5120.0:12.34
+// (name : time in ms : value). Everything else goes to the message box.
+function handleLine(line) {
+  if (line.startsWith(">")) {
+    const parts = line.slice(1).split(":");
+    let t, v;
+    if (parts.length === 3) { t = parseFloat(parts[1]) / 1000; v = parseFloat(parts[2]); }
+    else if (parts.length === 2) { t = performance.now() / 1000; v = parseFloat(parts[1]); }
+    else return;
+    if (!Number.isFinite(t) || !Number.isFinite(v)) return;
+    if (t < latestT - 1) clearData();  // time went backwards: the board restarted
+    addPoint(parts[0], t, v);
+    if (t > latestT) latestT = t;
+    latest[parts[0]] = v;
+    lastDataWallMs = performance.now();
+    valuesThisSecond++;
+    dirty = true;
+    return;
+  }
+  if (line.length) logLine(line);
+  if (line.includes("STAGE 6: EEG AMPLIFIER TEST BENCH (starting)")) {
+    clearData();
+    scheduleSetup(1500);  // the board restarted: send the filter and the mode again once it's ready
+  } else if (line.startsWith("[QUIET]") && port) {
+    // The board only prints this when it has had no command since it started:
+    // it restarted without us noticing, so send the filter and the mode again
+    scheduleSetup(200);
+  }
+}
+
+async function readLoop() {
+  let buffer = "";
+  while (port && port.readable && keepReading) {
+    const decoder = new TextDecoderStream();
+    const piped = port.readable.pipeTo(decoder.writable).catch(() => {});
+    reader = decoder.readable.getReader();
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += value;
+        let i;
+        while ((i = buffer.indexOf("\n")) >= 0) {
+          handleLine(buffer.slice(0, i).replace(/\r$/, ""));
+          buffer = buffer.slice(i + 1);
+        }
+        if (buffer.length > 10000) buffer = "";  // no line ending for a long time: drop it
+      }
+    } catch (e) {
+      if (keepReading) logLine("[page] Read problem: " + e.message);
+    } finally {
+      reader.releaseLock(); reader = null;
+    }
+    await piped;
+  }
+}
+
+async function connect() {
+  if (!("serial" in navigator)) {
+    showNotice("This browser can't talk to USB serial ports. Open the page in <b>Google Chrome</b> or <b>Microsoft Edge</b>.");
+    return;
+  }
+  try {
+    const options = $("allPorts").checked ? {} : { filters: [{ usbVendorId: ESPRESSIF_USB_VENDOR_ID }] };
+    port = await navigator.serial.requestPort(options);
+  } catch (e) {
+    port = null;
+    if (e.name === "SecurityError") {
+      showNotice("The browser blocked USB access for this page. Start it with <b>tools/start_live_plot.bat</b> " +
+                 "so the address starts with <code>http://localhost</code> (see the README).");
+    } else if (e.name !== "NotFoundError") {
+      showNotice("Could not choose a port: " + e.message);
+    } else if (!$("allPorts").checked) {
+      showNotice("No board chosen. If the XIAO wasn't in the list, tick <b>list all serial ports</b> and try again.");
+    }
+    return;
+  }
+  try {
+    await port.open({ baudRate: 115200, bufferSize: 1 << 16 });
+  } catch (e) {
+    showNotice("Could not open the port: " + e.message + "<br>Is the <b>PlatformIO Serial Monitor</b> or " +
+               "<b>Teleplot</b> still using it? Close them (in Teleplot: <b>Close</b>), then press Connect again.");
+    port = null;
+    return;
+  }
+  showNotice("");
+  writer = port.writable.getWriter();
+  keepReading = true;
+  clearData();
+  setConnectedUi(true);
+  logLine("[page] Connected.");
+  readLoopDone = readLoop();
+  scheduleSetup(2500);  // if the board didn't restart, it is ready: send the filter + plot mode
+}
+
+async function disconnect(alreadyGone) {
+  clearTimeout(setupTimer);
+  if (!alreadyGone) await send("x\n");  // stop the board's output first, so it never waits on a closed port
+  keepReading = false;
+  if (reader) await reader.cancel().catch(() => {});
+  if (readLoopDone) await readLoopDone.catch(() => {});
+  if (writer) { try { writer.releaseLock(); } catch (e) {} writer = null; }
+  if (port) await port.close().catch(() => {});
+  port = null;
+  setConnectedUi(false);
+  logLine("[page] Disconnected.");
+}
+
+function setConnectedUi(on) {
+  const s = $("status");
+  s.classList.toggle("on", on);
+  s.textContent = on ? "Connected" : "Not connected";
+  $("connectBtn").textContent = on ? "Disconnect" : "Connect to XIAO";
+}
+
+$("connectBtn").addEventListener("click", () => (port ? disconnect(false) : connect()));
+if ("serial" in navigator) {
+  navigator.serial.addEventListener("disconnect", (e) => { if (port && e.target === port) disconnect(true); });
+}
+window.addEventListener("beforeunload", () => { if (writer) writer.write(encoder.encode("x\n")).catch(() => {}); });
+
+document.querySelectorAll("[data-cmd]").forEach((b) =>
+  b.addEventListener("click", () => {
+    const cmd = b.dataset.cmd;
+    if (cmd === "p" || cmd === "f" || cmd === "x") lastModeCommand = cmd;
+    send(cmd + "\n");
+  }));
+$("sendForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const text = $("sendText").value.trim();
+  if (text) { send(text + "\n"); $("sendText").value = ""; }
+});
+
+// ============================== VIEW CONTROLS ===============================
+$("windowSel").addEventListener("change", (e) => { view.windowSec = parseFloat(e.target.value); dirty = true; lastSpecMs = 0; });
+$("showSpec").addEventListener("change", (e) => {
+  fftView.show = e.target.checked;
+  document.querySelectorAll(".chart-row").forEach((r) => r.classList.toggle("no-spec", !fftView.show));
+  dirty = true; lastSpecMs = 0;
+});
+$("fftWindowSel").addEventListener("change", (e) => { fftView.windowSel = parseFloat(e.target.value); lastSpecMs = 0; });
+$("fftRangeSel").addEventListener("change", (e) => { fftView.maxHz = parseFloat(e.target.value); specDirty = true; });
+$("fftScaleSel").addEventListener("change", (e) => { fftView.log = e.target.value === "log"; specDirty = true; });
+$("scaleSel").addEventListener("change", (e) => { view.fixedScale = parseFloat(e.target.value); yRange.chart1 = {}; yRange.chart2 = {}; dirty = true; });
+$("showRaw").addEventListener("change", (e) => { view.showRaw = e.target.checked; dirty = true; });
+$("showFilt").addEventListener("change", (e) => { view.showFilt = e.target.checked; dirty = true; });
+$("showCh2").addEventListener("change", (e) => { view.showCh2 = e.target.checked; $("ch2Box").hidden = !e.target.checked; dirty = true; });
+$("pauseBtn").addEventListener("click", () => { paused = !paused; $("pauseBtn").textContent = paused ? "Resume" : "Pause"; dirty = true; });
+$("clearConsole").addEventListener("click", () => { consoleLines.length = 0; consoleDirty = true; });
+window.addEventListener("resize", () => { dirty = true; specDirty = true; drawResponse(); });
+SAVED_CONTROLS.forEach((id) => $(id).addEventListener("change", saveSettings));  // remember View changes
+
+// ============================== SPECTRUM (FFT) ==============================
+// Same method as the board's frequency mode: take the last few seconds,
+// subtract the average, fade the ends with a Hann window, pad with zeros to a
+// power of 2, and run an FFT. Each point on the spectrum is the SIZE (amplitude)
+// of a sine at that frequency, in mV at the ADC: a sine that swings +/-600 mV
+// shows up as a 600 mV peak.
+
+// In-place radix-2 FFT. re and im must have a power-of-2 length.
+function fft(re, im) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {  // put the points in bit-reversed order
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const angle = -2 * Math.PI / len, wr = Math.cos(angle), wi = Math.sin(angle), half = len >> 1;
+    for (let i = 0; i < n; i += len) {
+      let cr = 1, ci = 0;
+      for (let k = 0; k < half; k++) {
+        const a = i + k, b = a + half;
+        const vr = re[b] * cr - im[b] * ci, vi = re[b] * ci + im[b] * cr;
+        re[b] = re[a] - vr; im[b] = im[a] - vi; re[a] += vr; im[a] += vi;
+        const next = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = next;
+      }
+    }
+  }
+}
+
+// The amplitude spectrum of the last windowSec of one series, or null if
+// there isn't enough (fresh) data yet
+function spectrumOf(key, windowSec) {
+  const d = data[key], n = Math.round(windowSec * SAMPLE_RATE_HZ);
+  if (d.v.length < n || d.t[d.t.length - 1] < latestT - 0.5) return null;
+  let size = 1;
+  while (size < n * 4) size <<= 1;  // 4x zero padding: a smoother curve and accurate peak heights
+  const re = new Float64Array(size), im = new Float64Array(size), start = d.v.length - n;
+  let mean = 0;
+  for (let i = 0; i < n; i++) mean += d.v[start + i];
+  mean /= n;
+  let windowSum = 0;
+  for (let i = 0; i < n; i++) {
+    const w = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (n - 1));
+    windowSum += w;
+    re[i] = (d.v[start + i] - mean) * w;
+  }
+  fft(re, im);
+  const amp = new Float64Array(size / 2 + 1);
+  for (let k = 0; k < amp.length; k++) amp[k] = 2 * Math.hypot(re[k], im[k]) / windowSum;
+  return { amp, binHz: SAMPLE_RATE_HZ / size };
+}
+
+function fftWindowSec() { return fftView.windowSel > 0 ? fftView.windowSel : view.windowSec; }
+
+function computeSpectra() {
+  const w = fftWindowSec();
+  for (const ch of ["CH1", "CH2"]) {
+    spectra[ch] = { raw: spectrumOf(ch + "_mV", w), filt: spectrumOf(ch + "_filt_mV", w), windowSec: w,
+                    haveSec: data[ch + "_mV"].v.length / SAMPLE_RATE_HZ };
+  }
+  specDirty = true;
+}
+
+// Strongest frequency between f0 and f1 (parabola through the top 3 points)
+function findPeak(s, f0, f1) {
+  const k0 = Math.max(1, Math.ceil(f0 / s.binHz)), k1 = Math.min(s.amp.length - 2, Math.floor(f1 / s.binHz));
+  let best = k0;
+  for (let k = k0; k <= k1; k++) if (s.amp[k] > s.amp[best]) best = k;
+  const l = s.amp[best - 1], m = s.amp[best], r = s.amp[best + 1], den = l - 2 * m + r;
+  return { hz: (best + (den !== 0 ? 0.5 * (l - r) / den : 0)) * s.binHz, amp: m };
+}
+function maxBetween(s, f0, f1) {
+  let m = 0;
+  for (let k = Math.ceil(f0 / s.binHz); k <= Math.min(s.amp.length - 1, Math.floor(f1 / s.binHz)); k++) m = Math.max(m, s.amp[k]);
+  return m;
+}
+function fmtMv(a) { return (a >= 100 ? a.toFixed(0) : a >= 1 ? a.toFixed(1) : a.toFixed(2)) + " mV"; }
+
+function spectrumInfo(sp) {
+  if (!sp || !sp.raw) {
+    const w = sp ? sp.windowSec : fftWindowSec(), have = sp ? Math.min(sp.haveSec, w) : 0;
+    return `FFT: collecting ${have.toFixed(1)} of ${w} s…`;
+  }
+  const main = sp.filt || sp.raw, peak = findPeak(main, 1, 40);
+  let text = `Peak (1–40 Hz): ${peak.hz.toFixed(1)} Hz, ${fmtMv(peak.amp)}` +
+             ` · ${LINE_FREQ_HZ} Hz: ${fmtMv(maxBetween(sp.raw, LINE_FREQ_HZ - 2, LINE_FREQ_HZ + 2))}`;
+  if (sp.filt) text += ` → ${fmtMv(maxBetween(sp.filt, LINE_FREQ_HZ - 2, LINE_FREQ_HZ + 2))} filtered`;
+  return text + ` · resolution ${(1 / sp.windowSec).toFixed(2)} Hz`;
+}
+
+function drawSpectrum(cv, sp, color) {
+  const { ctx, w, h } = prepCanvas(cv);
+  const c = colors;
+  const left = 54, right = 10, top = 16, bottom = 22, pw = w - left - right, ph = h - top - bottom;
+  const fMax = fftView.maxHz, X = (f) => left + (f / fMax) * pw;
+  ctx.clearRect(0, 0, w, h);
+  ctx.font = "11px system-ui, sans-serif"; ctx.lineWidth = 1;
+
+  // The EEG bands: every other one shaded, labeled with its Greek letter
+  ctx.textAlign = "center"; ctx.textBaseline = "alphabetic";
+  EEG_BANDS.forEach(([name, lo, hi], i) => {
+    if (lo >= fMax) return;
+    const x0 = X(lo), x1 = X(Math.min(hi, fMax));
+    if (i % 2 === 0) { ctx.fillStyle = c.band; ctx.fillRect(x0, top, x1 - x0, ph); }
+    if (x1 - x0 > 8) { ctx.fillStyle = c.muted; ctx.fillText(name, (x0 + x1) / 2, top - 4); }
+  });
+
+  const curves = [];
+  if (sp && view.showRaw && sp.raw) curves.push({ s: sp.raw, color: c.raw, width: 1.2 });
+  if (sp && view.showFilt && sp.filt) curves.push({ s: sp.filt, color, width: 2 });
+  let maxA = 0;
+  for (const cu of curves) {
+    const kMax = Math.min(cu.s.amp.length - 1, Math.floor(fMax / cu.s.binHz));
+    for (let k = 1; k <= kMax; k++) if (cu.s.amp[k] > maxA) maxA = cu.s.amp[k];
+  }
+
+  // Y axis: log (4 decades, e.g. 0.1 - 1000 mV) or linear
+  let Y, ticks = [];
+  if (fftView.log) {
+    const topA = Math.pow(10, Math.ceil(Math.log10(Math.max(maxA, 0.01)))), decades = 4, botA = topA / 1e4;
+    Y = (a) => top + ((Math.log10(topA) - Math.log10(Math.max(a, botA))) / decades) * ph;
+    for (let i = 0; i <= decades; i++) ticks.push(topA / Math.pow(10, i));
+  } else {
+    const topA = maxA > 0 ? maxA * 1.1 : 1, step = niceStep(topA, 4);
+    Y = (a) => top + (1 - a / topA) * ph;
+    for (let v = 0; v <= topA + 1e-9; v += step) ticks.push(v);
+  }
+  ctx.textAlign = "right"; ctx.textBaseline = "middle";
+  for (const v of ticks) {
+    const y = Math.round(Y(v)) + 0.5;
+    ctx.strokeStyle = c.grid; ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(left + pw, y); ctx.stroke();
+    ctx.fillStyle = c.muted; ctx.fillText(v >= 10 ? v.toFixed(0) : v >= 1 ? v.toFixed(1).replace(/\.0$/, "") : String(+v.toPrecision(2)), left - 6, y);
+  }
+  ctx.save(); ctx.translate(12, top + ph / 2); ctx.rotate(-Math.PI / 2);
+  ctx.textAlign = "center"; ctx.fillText("sine size, mV", 0, 0); ctx.restore();
+
+  const xs = fMax <= 40 ? 5 : fMax <= 70 ? 10 : 25;
+  ctx.textAlign = "center"; ctx.textBaseline = "top";
+  for (let f = 0; f <= fMax + 1e-9; f += xs) {
+    const x = Math.round(X(f)) + 0.5;
+    ctx.strokeStyle = c.grid; ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, top + ph); ctx.stroke();
+    ctx.fillStyle = c.muted; ctx.fillText(f + " Hz", Math.min(Math.max(x, left + 14), left + pw - 16), top + ph + 5);
+  }
+  if (LINE_FREQ_HZ <= fMax) {  // mains marker
+    const x = Math.round(X(LINE_FREQ_HZ)) + 0.5;
+    ctx.setLineDash([3, 3]); ctx.strokeStyle = c.danger;
+    ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, top + ph); ctx.stroke(); ctx.setLineDash([]);
+  }
+
+  ctx.save(); ctx.beginPath(); ctx.rect(left, top, pw, ph); ctx.clip();
+  for (const cu of curves) {
+    const kMax = Math.min(cu.s.amp.length - 1, Math.ceil(fMax / cu.s.binHz));
+    ctx.strokeStyle = cu.color; ctx.lineWidth = cu.width; ctx.lineJoin = "round"; ctx.beginPath();
+    for (let k = 0; k <= kMax; k++) {
+      const x = X(k * cu.s.binHz), y = Y(cu.s.amp[k]);
+      k === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  if (!curves.length) {
+    ctx.font = "13px system-ui, sans-serif"; ctx.fillStyle = c.muted; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillText(paused ? "Paused" : "Collecting data for the FFT…", left + pw / 2, top + ph / 2);
+  }
+}
+
+// ============================== DRAWING =====================================
+function drawChart(cv, rawKey, filtKey, color, range) {
+  const { ctx, w, h } = prepCanvas(cv);
+  const c = colors;
+  const left = 54, right = 10, top = 8, bottom = 22, pw = w - left - right, ph = h - top - bottom;
+  ctx.clearRect(0, 0, w, h);
+
+  const tEnd = latestT, tStart = tEnd - view.windowSec;
+  const shown = [];
+  if (view.showRaw) shown.push({ key: rawKey, color: c.raw, width: 1.2 });
+  if (view.showFilt) shown.push({ key: filtKey, color, width: 2 });
+
+  // Which points are inside the time window, and their lowest/highest value
+  let vmin = Infinity, vmax = -Infinity, any = false;
+  for (const s of shown) {
+    const d = data[s.key];
+    s.i0 = Number.isFinite(tStart) ? lowerBound(d.t, tStart) : d.t.length;
+    s.i1 = d.t.length;
+    for (let i = s.i0; i < s.i1; i++) { const v = d.v[i]; if (v < vmin) vmin = v; if (v > vmax) vmax = v; }
+    if (s.i1 > s.i0) any = true;
+  }
+
+  // Y range: fixed, or automatic (grows at once, shrinks slowly so it doesn't jump around)
+  let y0, y1;
+  if (view.fixedScale > 0) { y0 = -view.fixedScale; y1 = view.fixedScale; }
+  else {
+    if (!any) { vmin = -1; vmax = 1; }
+    const pad = Math.max((vmax - vmin) * 0.1, 0.5);
+    const lo = vmin - pad, hi = vmax + pad;
+    range.lo = range.lo === undefined || lo < range.lo ? lo : range.lo + (lo - range.lo) * 0.05;
+    range.hi = range.hi === undefined || hi > range.hi ? hi : range.hi + (hi - range.hi) * 0.05;
+    y0 = range.lo; y1 = range.hi;
+  }
+  const X = (t) => left + (t - tStart) / view.windowSec * pw;
+  const Y = (v) => top + (1 - (v - y0) / (y1 - y0)) * ph;
+
+  // Grid and labels
+  ctx.font = "11px system-ui, sans-serif"; ctx.lineWidth = 1;
+  const ys = niceStep(y1 - y0, 5), decimals = ys < 1 ? 1 : 0;
+  ctx.textAlign = "right"; ctx.textBaseline = "middle";
+  for (let v = Math.ceil(y0 / ys) * ys; v <= y1 + 1e-9; v += ys) {
+    const y = Math.round(Y(v)) + 0.5;
+    ctx.strokeStyle = Math.abs(v) < ys / 1000 ? c.muted : c.grid;
+    ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(left + pw, y); ctx.stroke();
+    ctx.fillStyle = c.muted; ctx.fillText(v.toFixed(decimals), left - 6, y);
+  }
+  ctx.save(); ctx.translate(12, top + ph / 2); ctx.rotate(-Math.PI / 2);
+  ctx.textAlign = "center"; ctx.fillText("mV at the ADC", 0, 0); ctx.restore();
+  const xs = niceStep(view.windowSec, 5);
+  ctx.textAlign = "center"; ctx.textBaseline = "top";
+  for (let s = 0; s <= view.windowSec + 1e-9; s += xs) {
+    const x = Math.round(left + pw - (s / view.windowSec) * pw) + 0.5;
+    ctx.strokeStyle = c.grid; ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, top + ph); ctx.stroke();
+    ctx.fillStyle = c.muted;
+    ctx.fillText(s === 0 ? "now" : "−" + (+s.toFixed(2)) + " s", Math.min(Math.max(x, left + 16), left + pw - 16), top + ph + 5);
+  }
+
+  // The signals (a gap of more than 3 samples is left open instead of joined)
+  ctx.save(); ctx.beginPath(); ctx.rect(left, top, pw, ph); ctx.clip();
+  const gap = 3.5 / SAMPLE_RATE_HZ;
+  for (const s of shown) {
+    const d = data[s.key];
+    if (s.i1 - s.i0 < 2) continue;
+    ctx.strokeStyle = s.color; ctx.lineWidth = s.width; ctx.lineJoin = "round"; ctx.beginPath();
+    for (let i = s.i0; i < s.i1; i++) {
+      const x = X(d.t[i]), y = Y(d.v[i]);
+      if (i === s.i0 || d.t[i] - d.t[i - 1] > gap) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Messages over the chart
+  let message = "";
+  if (!any) message = DEMO || port ? "Waiting for plot data… (press Plot)" : "Not connected";
+  else if ((port || DEMO) && performance.now() - lastDataWallMs > 1500) message = "No new plot data: press Plot (p)";
+  else if (view.showFilt && !view.showRaw && data[filtKey].t.length === 0) message = "Filter is off";
+  if (paused) message = "Paused";
+  if (message) {
+    ctx.font = "13px system-ui, sans-serif"; ctx.fillStyle = c.muted; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillText(message, left + pw / 2, top + 14);
+  }
+}
+
+function fmtVal(v) { return v === undefined ? "–" : v.toFixed(1) + " mV"; }
+function frame() {
+  if (dirty && !paused) {
+    drawChart($("chart1"), "CH1_mV", "CH1_filt_mV", colors.ch1, yRange.chart1);
+    if (view.showCh2) drawChart($("chart2"), "CH2_mV", "CH2_filt_mV", colors.ch2, yRange.chart2);
+    $("ch1Vals").textContent = `now: ${fmtVal(latest.CH1_mV)} unfiltered, ${fmtVal(latest.CH1_filt_mV)} filtered`;
+    $("ch2Vals").textContent = `now: ${fmtVal(latest.CH2_mV)} unfiltered, ${fmtVal(latest.CH2_filt_mV)} filtered`;
+    dirty = false;
+  } else if (paused && dirty) {
+    dirty = false;
+  }
+  // Spectrum: recalculated 4 times per second (not while paused)
+  if (fftView.show) {
+    const now = performance.now();
+    if (!paused && now - lastSpecMs >= SPEC_EVERY_MS) { lastSpecMs = now; computeSpectra(); }
+    if (specDirty) {
+      drawSpectrum($("spec1"), spectra.CH1, colors.ch1);
+      $("spec1Info").textContent = spectrumInfo(spectra.CH1);
+      if (view.showCh2) {
+        drawSpectrum($("spec2"), spectra.CH2, colors.ch2);
+        $("spec2Info").textContent = spectrumInfo(spectra.CH2);
+      }
+      specDirty = false;
+    }
+  }
+  if (consoleDirty) {
+    const pre = $("console");
+    const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
+    pre.textContent = consoleLines.join("\n");
+    if (atBottom) pre.scrollTop = pre.scrollHeight;
+    consoleDirty = false;
+  }
+  requestAnimationFrame(frame);
+}
+
+setInterval(() => {
+  valuesPerSecond = valuesThisSecond; valuesThisSecond = 0;
+  if (port || DEMO) {
+    $("status").textContent = (DEMO ? "DEMO" : "Connected") + ` · ${valuesPerSecond} values/s`;
+  }
+  dirty = true;  // keeps "no new data" messages up to date
+}, 1000);
+
+// ============================== DEMO MODE (?demo) ===========================
+// Made-up data so the page can be tried without a board: a 10 Hz sine, 60 Hz
+// hum, slow drift and noise. The "filtered" lines use the filter's exact gain
+// at each of those frequencies.
+function startDemo() {
+  showNotice("<b>DEMO:</b> made-up data, not from a board. Remove <code>?demo</code> from the address to use a real XIAO.");
+  $("status").classList.add("on");
+  $("connectBtn").disabled = true;
+  logLine("[demo] 10 Hz sine (30 mV) + 60 Hz hum (20 mV) + 0.2 Hz drift (40 mV) + noise. CH2 is half the size.");
+  let n = 0;
+  const gauss = () => Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(2 * Math.PI * Math.random());
+  setInterval(() => {
+    const f = filterSettings();
+    const g = (hz) => totalGain(hz, f);
+    const anyFilter = f.on || f.notch;
+    for (let k = 0; k < 5; k++, n++) {
+      const t = n / SAMPLE_RATE_HZ, tMs = (t * 1000).toFixed(1);
+      const s10 = Math.sin(2 * Math.PI * 10 * t), s60 = Math.sin(2 * Math.PI * 60 * t), drift = Math.sin(2 * Math.PI * 0.2 * t);
+      [["CH1", 1], ["CH2", 0.5]].forEach(([name, size]) => {
+        const noise = 4 * gauss();
+        const raw = size * (30 * s10 + 20 * s60 + 40 * drift) + noise;
+        handleLine(`>${name}_mV:${tMs}:${raw.toFixed(2)}`);
+        if (anyFilter) {
+          const bandShare = f.on ? Math.sqrt(Math.min(1, (f.high - f.low) / 125)) : 1;
+          const filt = size * (30 * g(10) * s10 + 20 * g(60.03) * s60 + 40 * g(0.2) * drift) + noise * bandShare;
+          handleLine(`>${name}_filt_mV:${tMs}:${filt.toFixed(2)}`);
+        }
+      });
+    }
+  }, 20);
+}
+
+// ============================== START ======================================
+restoreSettings();  // the settings from last time, if any
+updateFilterLabels();
+drawResponse();
+if (DEMO) startDemo();
+else if (!("serial" in navigator)) {
+  showNotice("This browser can't talk to USB serial ports. Open the page in <b>Google Chrome</b> or <b>Microsoft Edge</b>.");
+} else if (location.protocol === "file:") {
+  showNotice("Opened as a file. Chrome may block USB access from files: if Connect doesn't work, start the page " +
+             "with <b>tools/start_live_plot.bat</b> instead (see the README).");
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

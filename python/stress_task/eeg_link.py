@@ -1,0 +1,520 @@
+"""
+eeg_link.py - talks to the XIAO running Stage 7, and records the EEG.
+
+What it does:
+  - Opens the serial (USB) port, asks the board for its "info", and starts the
+    stream. Lines from the board are one of three kinds:
+        1234,1672.41,1658.03    data: sample_index, ch1 mV, ch2 mV
+        {"firmware": ...}       the answer to "info" (JSON)
+        # some message          everything else (warnings start with "# WARNING")
+  - Reads the stream in a BACKGROUND THREAD, so the experiment screens never
+    have to wait for it, and writes every sample to eeg.csv.
+  - Writes events to events.csv. Each event is stamped with the sample_index
+    of the newest sample received, so EEG and events line up exactly.
+  - Notices lost samples (a jump in sample_index) and writes a
+    "dropped_samples" event, and notices if the board restarted.
+  - Has a SIMULATED board (fake EEG made on the laptop), so the whole app can
+    be tested with no XIAO at all.
+
+The experiment screens are in stress_task.py.
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+import math
+import random
+import threading
+import time
+from collections import deque
+from pathlib import Path
+
+# The name shown in the port list for "no board, fake EEG made on the laptop"
+SIMULATED_PORT = "Simulated (no board)"
+
+# What the stress-task app expects to talk to
+EXPECTED_FIRMWARE = "stage7_eeg_stream"
+
+BAUD_RATE = 115200          # (the XIAO's USB port ignores it, but pyserial needs a number)
+STALL_SECONDS = 2.0         # no data for this long while recording = "stream_stalled"
+FLUSH_EVERY_SECONDS = 0.5   # how often eeg.csv is pushed to the disk
+RECENT_SECONDS = 10         # how much signal is kept in memory for the live plot
+
+# ---- Signal-quality checks (mV at the ADC pin) ----
+QUALITY_SECONDS = 2.0       # the checks look at the last 2 s of each channel
+CLIP_LOW_MV = 100.0         # a reading below this = stuck at the bottom of the ADC range
+CLIP_HIGH_MV = 3000.0       # a reading above this = at the top of the ADC range
+FLAT_RMS_MV = 1.0           # less signal than this (RMS) = flat line, nothing connected / amp dead
+LARGE_RMS_MV = 300.0        # more than this (RMS) = very large: movement, loose electrode, artifacts
+LARGE_PEAK_TO_PEAK_MV = 2000.0
+HUM_SHARE = 0.5             # 60 Hz is "strong" if it is more than half of the signal's power...
+HUM_MIN_MV = 5.0            # ...and bigger than this (so tiny hum on a quiet signal isn't flagged)
+LINE_FREQ_HZ = 60.0         # mains frequency (50 in Europe)
+
+
+# =============================================================================
+#                             SIGNAL-QUALITY CHECK
+# =============================================================================
+def check_quality(values: list[float], sample_rate_hz: float) -> dict:
+    """Looks at one channel's recent values (mV at the ADC) and returns
+    {"flags": [...], "dc": ..., "rms": ..., "hum": ...}. flags is ["OK"] if fine."""
+    n = len(values)
+    if n < sample_rate_hz * 0.5:
+        return {"flags": ["NO DATA"], "dc": 0.0, "rms": 0.0, "hum": 0.0}
+    mean = sum(values) / n
+    rms = math.sqrt(sum((v - mean) ** 2 for v in values) / n)
+    low, high = min(values), max(values)
+
+    # Size of the 60 Hz part: compare the signal with a 60 Hz sine and cosine
+    # (this is one point of a Fourier transform). 2 s holds exactly 120 cycles.
+    re = im = 0.0
+    step = 2.0 * math.pi * LINE_FREQ_HZ / sample_rate_hz
+    for i, v in enumerate(values):
+        re += (v - mean) * math.cos(step * i)
+        im += (v - mean) * math.sin(step * i)
+    hum = 2.0 * math.hypot(re, im) / n  # the 60 Hz sine's size (amplitude), mV
+
+    flags = []
+    if low <= CLIP_LOW_MV or high >= CLIP_HIGH_MV:
+        flags.append("CLIPPING")
+    if rms < FLAT_RMS_MV:
+        flags.append("FLAT LINE")
+    if rms > LARGE_RMS_MV or high - low > LARGE_PEAK_TO_PEAK_MV:
+        flags.append("VERY LARGE")
+    if hum > HUM_MIN_MV and (hum * hum / 2.0) > HUM_SHARE * rms * rms:
+        flags.append("STRONG 60 Hz")
+    return {"flags": flags or ["OK"], "dc": mean, "rms": rms, "hum": hum}
+
+
+# =============================================================================
+#                      FAKE EEG (for the simulated board)
+# =============================================================================
+class _BandPass:
+    """A 2nd-order band-pass filter (Audio EQ Cookbook, peak gain 1) that turns
+    white noise into noise around one frequency, like an EEG rhythm."""
+
+    def __init__(self, sample_rate_hz: float, center_hz: float, q: float):
+        w0 = 2 * math.pi * center_hz / sample_rate_hz
+        alpha = math.sin(w0) / (2 * q)
+        a0 = 1 + alpha
+        self.b0, self.b2 = alpha / a0, -alpha / a0
+        self.a1, self.a2 = -2 * math.cos(w0) / a0, (1 - alpha) / a0
+        self.z1 = self.z2 = 0.0
+
+    def process(self, x: float) -> float:
+        y = self.b0 * x + self.z1
+        self.z1 = -self.a1 * y + self.z2
+        self.z2 = self.b2 * x - self.a2 * y
+        return y
+
+
+class FakeEeg:
+    """Realistic-ish EEG for two channels, in mV at the ADC pin (like the board):
+    1/f background noise + alpha (around 10 Hz) + beta (around 20 Hz).
+    With stress = True, alpha is halved and beta doubled (like the board's
+    "fake_stress on"). Same idea as the fake signal in Stage 7."""
+
+    BACKGROUND_UV = 10.0   # 1/f ("pink") background, uV RMS at the electrodes
+    ALPHA_UV = 8.0         # alpha rhythm, uV RMS (relaxed)
+    BETA_UV = 3.0          # beta activity, uV RMS (relaxed)
+    STRESS_ALPHA = 0.5
+    STRESS_BETA = 2.0
+    ADC_NOISE_MV = 1.0
+    DC_MV = (1670.0, 1655.0)
+    TOTAL_GAIN = 1990.0 * 20000.0 / 30000.0  # amp gain x divider, like the board
+
+    def __init__(self, sample_rate_hz: float = 250.0, seed: int | None = None):
+        self.rng = random.Random(seed)
+        self.stress = False
+        self.alpha_gain = self.beta_gain = 1.0
+        self.channels = [self._new_channel(sample_rate_hz) for _ in range(2)]
+        # Measure each part's size once, so it can be scaled to exactly the wanted RMS
+        test = self._new_channel(sample_rate_hz)
+        sums = [0.0, 0.0, 0.0]
+        count = 6000
+        for i in range(count + 500):
+            parts = self._parts(test)
+            if i >= 500:  # skip the first 2 s while the filters settle
+                for k in range(3):
+                    sums[k] += parts[k] ** 2
+        self.scales = [1.0 / math.sqrt(s / count) for s in sums]
+
+    def _new_channel(self, sample_rate_hz):
+        return {"pink": [0.0, 0.0, 0.0], "alpha": _BandPass(sample_rate_hz, 10.0, 10.0 / 3.0),
+                "beta": _BandPass(sample_rate_hz, 20.0, 2.0)}
+
+    def _parts(self, ch) -> tuple[float, float, float]:
+        """One step of each part, unscaled: (pink noise, alpha noise, beta noise)"""
+        white = self.rng.gauss(0.0, 1.0)
+        p = ch["pink"]  # Paul Kellet's "economy" pink-noise filter
+        p[0] = 0.99765 * p[0] + white * 0.0990460
+        p[1] = 0.96300 * p[1] + white * 0.2965164
+        p[2] = 0.57000 * p[2] + white * 1.0526913
+        pink = p[0] + p[1] + p[2] + white * 0.1848
+        return pink, ch["alpha"].process(self.rng.gauss(0.0, 1.0)), ch["beta"].process(self.rng.gauss(0.0, 1.0))
+
+    def next_sample(self) -> tuple[float, float]:
+        # Move the alpha/beta sizes smoothly (about 0.2 s) toward their targets
+        self.alpha_gain += 0.02 * ((self.STRESS_ALPHA if self.stress else 1.0) - self.alpha_gain)
+        self.beta_gain += 0.02 * ((self.STRESS_BETA if self.stress else 1.0) - self.beta_gain)
+        out = []
+        for i, ch in enumerate(self.channels):
+            pink, alpha, beta = self._parts(ch)
+            uv = (self.BACKGROUND_UV * self.scales[0] * pink +
+                  self.ALPHA_UV * self.alpha_gain * self.scales[1] * alpha +
+                  self.BETA_UV * self.beta_gain * self.scales[2] * beta)
+            mv = self.DC_MV[i] + uv * self.TOTAL_GAIN / 1000.0 + self.rng.gauss(0.0, self.ADC_NOISE_MV)
+            out.append(min(max(mv, 0.0), 3100.0))
+        return out[0], out[1]
+
+
+class SimulatedBoard:
+    """Pretends to be a XIAO running Stage 7, so the app can run with no board.
+    It has the same methods the app uses on a real serial port (readline,
+    write, close), and makes fake EEG lines in real time, 250 per second."""
+
+    def __init__(self, sample_rate_hz: int = 250):
+        self.sample_rate_hz = sample_rate_hz
+        self.fake = FakeEeg(sample_rate_hz)
+        self.lock = threading.Lock()
+        self.pending = deque([b"# SIMULATED board: fake EEG made on the laptop (no XIAO needed)\n"])
+        self.streaming = False
+        self.index = 0
+        self.next_time = 0.0
+
+    def write(self, data: bytes) -> int:
+        for command in data.decode("ascii", "replace").splitlines():
+            self._handle(command.strip().lower())
+        return len(data)
+
+    def _handle(self, command: str):
+        with self.lock:
+            if command == "start":
+                self.streaming, self.index, self.next_time = True, 0, time.perf_counter()
+                self.pending.append(b"# streaming started (sample_index starts at 0)\n")
+            elif command == "stop":
+                self.streaming = False
+                self.pending.append(b"# streaming stopped\n")
+            elif command == "info":
+                info = {"firmware": "simulator", "version": "1.0.0", "sample_rate_hz": self.sample_rate_hz,
+                        "ch1_pin": "A0", "ch1_electrode": "Fp1", "ch2_pin": "A1", "ch2_electrode": "Fp2",
+                        "units": "mV at the ADC pin, DC not removed", "divider_ratio": 2 / 3,
+                        "amp_gain": 1990.0, "total_gain": FakeEeg.TOTAL_GAIN, "adc_max_mv": 3100,
+                        "streaming": self.streaming, "fake": True, "fake_stress": self.fake.stress}
+                self.pending.append((json.dumps(info) + "\n").encode())
+            elif command in ("fake_stress on", "fake_stress off"):
+                self.fake.stress = command.endswith("on")
+                self.pending.append(f"# fake_stress {'ON' if self.fake.stress else 'OFF'}\n".encode())
+
+    def readline(self) -> bytes:
+        with self.lock:
+            if self.pending:
+                return self.pending.popleft()
+            streaming = self.streaming
+        if not streaming:
+            time.sleep(0.02)
+            return b""
+        wait = self.next_time - time.perf_counter()
+        if wait > 0:
+            time.sleep(min(wait, 0.02))
+            if time.perf_counter() < self.next_time:
+                return b""
+        with self.lock:
+            ch1, ch2 = self.fake.next_sample()
+            line = f"{self.index},{ch1:.2f},{ch2:.2f}\n".encode()
+            self.index += 1
+            self.next_time += 1.0 / self.sample_rate_hz
+        return line
+
+    def reset_input_buffer(self):
+        pass
+
+    def close(self):
+        pass
+
+
+# =============================================================================
+#                                 PORTS
+# =============================================================================
+def list_serial_ports() -> list[tuple[str, str]]:
+    """Returns [(device, description), ...]. Espressif boards (the XIAO) come first."""
+    try:
+        from serial.tools import list_ports
+    except ImportError:
+        return []
+    ports = sorted(list_ports.comports(), key=lambda p: (p.vid != 0x303A, p.device))
+    return [(p.device, f"{p.device} - {p.description}") for p in ports]
+
+
+# =============================================================================
+#                                THE LINK
+# =============================================================================
+class EegLink:
+    """The connection to the board, plus the recording of eeg.csv and events.csv.
+
+    Use it like this (stress_task.py does):
+        link = EegLink(port="COM3", use_fake=False)   # port=None = simulated board
+        link.connect()                                # (slow: run it in a thread)
+        link.start_recording(session_folder, t0)
+        link.mark_event("baseline_start")
+        ...
+        link.stop()
+    """
+
+    def __init__(self, port: str | None, use_fake: bool):
+        self.port = port
+        self.simulated = port is None
+        self.use_fake = use_fake or self.simulated
+        self.eeg_source = "simulated" if self.simulated else ("fake_on_board" if use_fake else "real")
+        self.info: dict = {}
+        self.sample_rate_hz = 250.0
+        self.error = ""                     # set if the connection is lost
+        self.board_messages: deque = deque(maxlen=50)
+
+        self.samples_received = 0           # data lines received (recording or not)
+        self.samples_written = 0            # data lines written to eeg.csv
+        self.dropped_total = 0              # samples missing (gaps in sample_index)
+        self.restarts = 0                   # times the board's sample_index started over
+        self.latest_index: int | None = None  # newest sample_index written to eeg.csv
+        self.last_data_time = 0.0           # time.perf_counter() of the newest data line
+        self.recent: deque = deque(maxlen=int(RECENT_SECONDS * 250))  # (ch1, ch2) for the plot
+
+        self._conn = None
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._info_received = threading.Event()
+        self._write_lock = threading.Lock()
+        self._events_lock = threading.Lock()
+
+        self._recording = False
+        self._waiting_for_first_sample = False
+        self._t0 = 0.0
+        self._eeg_file = self._eeg_writer = None
+        self._events_file = self._events_writer = None
+        self._last_flush = 0.0
+        self._last_device_index: int | None = None
+        self._last_rx_time = 0.0
+        self._offset = 0                    # added to the board's index after a board restart
+        self._stall_reported = False
+
+    # ------------------------------------------------------------------ setup
+    def connect(self, timeout_s: float = 8.0):
+        """Opens the port, checks it is Stage 7, and sets the fake signal on/off.
+        Raises ConnectionError with a plain-English message if anything fails."""
+        if self.simulated:
+            self._conn = SimulatedBoard()
+        else:
+            try:
+                import serial
+            except ImportError:
+                raise ConnectionError("pyserial is not installed. Run:  pip install -r python/requirements.txt")
+            try:
+                self._conn = serial.Serial(self.port, BAUD_RATE, timeout=0.2, write_timeout=1.0)
+            except serial.SerialException as exc:
+                raise ConnectionError(
+                    f"Could not open {self.port}. Is the PlatformIO Serial Monitor, Teleplot or the "
+                    f"live plot page still using it? Close them and try again.\n({exc})")
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._reader_loop, name="eeg-reader", daemon=True)
+        self._thread.start()
+
+        # Ask for "info" until it answers. Opening the port may restart the board,
+        # which then needs a moment before it listens.
+        deadline = time.perf_counter() + timeout_s
+        while not self._info_received.is_set():
+            if time.perf_counter() > deadline:
+                hint = ""
+                if any("STAGE 6" in m for m in self.board_messages):
+                    hint = " The board is running Stage 6: upload Stage 7."
+                self.close()
+                raise ConnectionError(f"No answer from the board on {self.port}. Is Stage 7 uploaded?{hint}")
+            self.send("stop")
+            self.send("info")
+            self._info_received.wait(0.6)
+
+        firmware = self.info.get("firmware")
+        if firmware not in (EXPECTED_FIRMWARE, "simulator"):
+            self.close()
+            raise ConnectionError(f"The board runs '{firmware}', not '{EXPECTED_FIRMWARE}'. Upload Stage 7.")
+        self.sample_rate_hz = float(self.info.get("sample_rate_hz", 250))
+        self.recent = deque(maxlen=int(RECENT_SECONDS * self.sample_rate_hz))
+        if not self.simulated:
+            self.send("fake on" if self.use_fake else "fake off")
+        self.send("fake_stress off")
+
+    def start_recording(self, session_dir: Path, t0: float):
+        """Opens eeg.csv and events.csv in session_dir and starts the stream.
+        t0 = time.perf_counter() at the start of the session (host_time = seconds since then)."""
+        self._t0 = t0
+        self._eeg_file = open(session_dir / "eeg.csv", "w", newline="", encoding="utf-8")
+        self._eeg_writer = csv.writer(self._eeg_file)
+        self._eeg_writer.writerow(["sample_index", "host_time", "ch1_mV", "ch2_mV"])
+        self._events_file = open(session_dir / "events.csv", "w", newline="", encoding="utf-8")
+        self._events_writer = csv.writer(self._events_file)
+        self._events_writer.writerow(["sample_index", "host_time", "event", "details"])
+        self._last_device_index = None
+        self._waiting_for_first_sample = True
+        self.last_data_time = time.perf_counter()  # give the stream STALL_SECONDS to begin
+        self._recording = True
+        self.send("start")  # the board starts again at sample_index 0
+
+    # ---------------------------------------------------------------- events
+    def mark_event(self, event: str, details: str = "", index: int | None = None):
+        """Writes one row to events.csv, stamped with the newest sample_index
+        received (or 'index' if given). Safe to call from any thread."""
+        with self._events_lock:
+            if self._events_writer is None:
+                return
+            if index is None:
+                index = self.latest_index
+            host_time = time.perf_counter() - self._t0
+            self._events_writer.writerow(["" if index is None else index, f"{host_time:.4f}", event, details])
+            self._events_file.flush()  # events are rare and precious: save each one right away
+
+    def set_fake_stress(self, on: bool):
+        """Fake EEG only: switch the 'stressed' fake signal on or off (and log it)."""
+        if self.use_fake:
+            self.send("fake_stress on" if on else "fake_stress off")
+            self.mark_event("fake_stress_on" if on else "fake_stress_off")
+
+    def send(self, command: str):
+        with self._write_lock:
+            if self._conn is not None:
+                try:
+                    self._conn.write((command + "\n").encode("ascii"))
+                except Exception as exc:  # e.g. the cable was pulled out
+                    self.error = f"Could not send to the board: {exc}"
+
+    # ------------------------------------------------------------ shut down
+    def stop(self):
+        """Stops the stream, finishes the files and closes the port."""
+        if self._recording:
+            self.send("stop")
+            time.sleep(0.2)  # let the last lines arrive
+        self.close()
+
+    def close(self):
+        self._stop.set()
+        if self._thread is not None and self._thread is not threading.current_thread():
+            self._thread.join(timeout=2.0)
+        self._recording = False
+        with self._events_lock:
+            for f in (self._eeg_file, self._events_file):
+                if f is not None:
+                    f.close()
+            self._eeg_file = self._events_file = None
+            self._eeg_writer = self._events_writer = None
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+            self._conn = None
+
+    # ---------------------------------------------------------------- status
+    def recent_samples(self, seconds: float) -> list[tuple[float, float]]:
+        data = list(self.recent)  # (a copy: the reader thread keeps adding)
+        return data[-int(seconds * self.sample_rate_hz):]
+
+    def is_stalled(self) -> bool:
+        return self._recording and time.perf_counter() - self.last_data_time > STALL_SECONDS
+
+    # ------------------------------------------------- the background thread
+    def _reader_loop(self):
+        partial = b""
+        while not self._stop.is_set():
+            try:
+                chunk = self._conn.readline()
+            except Exception as exc:
+                self.error = f"Lost the connection to the board: {exc}"
+                self.mark_event("connection_lost", str(exc))
+                return
+            if not chunk:
+                self._check_for_stall()
+                continue
+            if not chunk.endswith(b"\n"):  # half a line (timeout): keep it for next time
+                partial += chunk
+                continue
+            line = (partial + chunk).decode("ascii", "replace").strip()
+            partial = b""
+            if not line:
+                continue
+            if line[0].isdigit():
+                self._handle_data(line)
+            elif line.startswith("{"):
+                try:
+                    self.info = json.loads(line)
+                    self._info_received.set()
+                except json.JSONDecodeError:
+                    pass
+            else:
+                message = line.lstrip("#").strip()
+                self.board_messages.append(message)
+                if self._recording:
+                    self.mark_event("board_message", message)
+
+    def _handle_data(self, line: str):
+        parts = line.split(",")
+        if len(parts) != 3:
+            return
+        try:
+            device_index, ch1, ch2 = int(parts[0]), float(parts[1]), float(parts[2])
+        except ValueError:
+            return
+        now = time.perf_counter()
+        self.samples_received += 1
+        self.recent.append((ch1, ch2))
+        if not self._recording:
+            self.last_data_time = now
+            return
+
+        # Right after "start", skip any old lines still on their way from before
+        if self._waiting_for_first_sample:
+            if device_index > self.sample_rate_hz:
+                return
+            self._waiting_for_first_sample = False
+
+        if self._last_device_index is not None:
+            expected = self._last_device_index + 1
+            if device_index > expected:
+                # Some sample numbers are missing: those samples were lost
+                missing = device_index - expected
+                self.dropped_total += missing
+                self.mark_event("dropped_samples",
+                                f"missing={missing}; first_missing_index={expected + self._offset}",
+                                index=device_index + self._offset)
+            elif device_index < expected:
+                # The numbers started again: the board restarted (or "start" was sent again).
+                # Keep sample_index going up, adding the samples that the gap took.
+                gap_samples = max(0, round((now - self._last_rx_time) * self.sample_rate_hz) - 1)
+                new_offset = self._last_device_index + self._offset + 1 + gap_samples - device_index
+                self.restarts += 1
+                self.dropped_total += gap_samples
+                self.mark_event("stream_restarted",
+                                f"board_index_was={self._last_device_index}; board_index_now={device_index}; "
+                                f"estimated_missing={gap_samples}", index=device_index + new_offset)
+                self._offset = new_offset
+
+        index = device_index + self._offset
+        host_time = now - self._t0
+        self._eeg_writer.writerow([index, f"{host_time:.4f}", f"{ch1:.2f}", f"{ch2:.2f}"])
+        self.samples_written += 1
+        self.latest_index = index
+        self._last_device_index = device_index
+        self._last_rx_time = now
+        self.last_data_time = now
+        if self._stall_reported:
+            self._stall_reported = False
+            self.mark_event("stream_resumed")
+        if now - self._last_flush > FLUSH_EVERY_SECONDS:
+            self._eeg_file.flush()
+            self._last_flush = now
+
+    def _check_for_stall(self):
+        """No data for a while during the recording: note it once, and ask the
+        board to start again (it may have restarted, and then it waits for 'start')."""
+        if self.is_stalled() and not self._stall_reported:
+            self._stall_reported = True
+            self.mark_event("stream_stalled", f"no data for {STALL_SECONDS:.0f} s")
+            self.send("start")

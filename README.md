@@ -1,6 +1,6 @@
 # XIAO ESP32S3 Sense: Camera + SD Rolling Buffer
 
-A PlatformIO project (Arduino framework) for the Seeed XIAO ESP32S3 Sense with its camera and microSD expansion board. It is built in stages. Each stage is a separate program, and you upload one at a time. Stage 5 is the main program: it combines Stages 3 and 4. Stage 6 is a separate test bench for the two EEG amplifier boards, used before they are connected to the camera code.
+A PlatformIO project (Arduino framework) for the Seeed XIAO ESP32S3 Sense with its camera and microSD expansion board. It is built in stages. Each stage is a separate program, and you upload one at a time. Stage 5 is the main program: it combines Stages 3 and 4. Stage 6 is a separate test bench for the two EEG amplifier boards, used before they are connected to the camera code. Stage 7 streams the EEG to a laptop app ([python/stress_task/](python/stress_task/)) that runs a stress vs. no-stress study and records everything.
 
 ```
 platformio.ini                      <- board settings + the line that picks the stage
@@ -13,12 +13,17 @@ src/stage3_rolling_buffer/          <- Stage 3: rolling buffer + triggered event
 src/stage4_wifi_files/              <- Stage 4: browse the SD card over WiFi
 src/stage5_main/                    <- Stage 5: Stages 3 + 4 in one program, two modes
 src/stage6_eeg_test/                <- Stage 6: test bench for the two EEG amp boards
+src/stage7_eeg_stream/              <- Stage 7: streams both EEG channels to the laptop
+tools/                              <- Stage 6 live plot page (with filter sliders)
+python/stress_task/                 <- the stress-study app (runs on the laptop, records EEG)
+python/requirements.txt             <- Python packages for the app
+data/                               <- recorded sessions (created by the app, NEVER committed)
 ```
 
 ## Before you start
 
 1. Press the Sense expansion board firmly onto the XIAO. Check that the camera ribbon is clicked into its connector.
-2. Format a microSD card as **FAT32**. Cards of 32 GB or smaller work best. Insert the card. Stages 1–4 need a card. Stage 5 also runs without one (see [Running without an SD card](#running-without-an-sd-card)), and Stage 6 never uses it.
+2. Format a microSD card as **FAT32**. Cards of 32 GB or smaller work best. Insert the card. Stages 1–4 need a card. Stage 5 also runs without one (see [Running without an SD card](#running-without-an-sd-card)), and Stages 6 and 7 never use it.
 3. Install the PlatformIO extension in VS Code, then open this folder.
 
 ## How to switch between stages
@@ -37,6 +42,7 @@ build_src_filter = +<stage1_sd_test/>
 | Stage 4  | `build_src_filter = +<stage4_wifi_files/>`     |
 | Stage 5  | `build_src_filter = +<stage5_main/>`           |
 | Stage 6  | `build_src_filter = +<stage6_eeg_test/>`       |
+| Stage 7  | `build_src_filter = +<stage7_eeg_stream/>`     |
 
 Then:
 
@@ -47,7 +53,7 @@ Then:
 From a terminal, `pio run -t upload -t monitor` does steps 2 and 3 together.
 
 > **Missed the start-up messages?** The XIAO uses native USB, so anything it prints before the monitor opens is lost. Each program waits about 1.5 s for you, but if you still miss the output:
-> Stage 1: type `r` · Stage 2: type `r` · Stage 3: type `s` · Stage 4: type `i` · Stage 5: type `s` (RECORDING) or `i` (BROWSER) · Stage 6: type `h` · or press the **RESET** button.
+> Stage 1: type `r` · Stage 2: type `r` · Stage 3: type `s` · Stage 4: type `i` · Stage 5: type `s` (RECORDING) or `i` (BROWSER) · Stage 6: type `h` · Stage 7: type `info` and press Enter · or press the **RESET** button.
 
 ---
 
@@ -498,7 +504,7 @@ The Stage 3 settings (`PHOTO_INTERVAL_MS` and the others) are at the top of `rec
 
 This stage tests the two EEG amplifier boards on their own, before they are connected to the camera code. The camera, the SD card and WiFi aren't used, so the radio adds no noise, and the board works the same with or without an SD card. The first build downloads the arduinoFFT library, so it needs internet once.
 
-- Channel 1 (**CH1**) is read on pin **A0** and channel 2 (**CH2**) on pin **A1**, 250 times per second each. A hardware timer sets the pace, so the samples are exactly 4 ms apart.
+- Channel 1 (**CH1**) is read on pin **A0** and channel 2 (**CH2**) on pin **A1**. The ADC reads each channel 2000 times per second (a hardware timer sets the pace). A digital anti-aliasing filter then turns that into a clean **250 samples per second** per channel, which everything else uses (see [Oversampling](#oversampling-why-the-adc-runs-at-2000s)).
 - Readings come from `analogReadMilliVolts()` with the 0–3.1 V range, so they are in millivolts at the ADC pin.
 - Numbers "at the electrodes" (µV) are the ADC numbers divided by the **total gain**: 1990 (amp board) × 0.667 (divider) = **1327**. So 1 mV at the ADC is 0.75 µV at the electrodes.
 
@@ -525,6 +531,17 @@ Each amp board output goes to its pin through its own 10 kΩ / 20 kΩ voltage di
 - If you use other resistors, change `DIVIDER_R_TOP_OHMS` and `DIVIDER_R_BOTTOM_OHMS` at the top of `stage6_eeg_test.cpp`. The divider ratio and the total gain are recalculated from them.
 - **Safety:** while electrodes are on a person, run the laptop on battery with its charger unplugged, unless your amp boards have medical-grade isolation. This also removes a lot of 60 Hz noise.
 
+### Sleep switch (charging only)
+
+A toggle switch puts the board into **deep sleep**: the program stops and the chip uses almost no power. A battery on the XIAO's **BAT** pads still charges from USB-C, because the XIAO's charger chip does that by itself; the red charge LED shows it.
+
+- **Wiring:** a simple on/off toggle switch between **D3** (GPIO 4) and **GND**. No resistor is needed, because the program turns on the pin's internal pull-up.
+- **Switch open → the program runs. Switch closed → deep sleep.** A board without a switch just runs, so the switch is optional.
+- Closing the switch while the program runs puts it to sleep within 0.2 s. Opening it wakes the board, which starts the program from the beginning.
+- **While asleep, the USB serial port disappears.** Open the switch before uploading or opening the Serial Monitor. (BOOT + RESET also works, as always.)
+- In deep sleep the ESP32 itself uses only microamps. Anything else powered from the board, such as the amp boards or the camera, still draws its own current.
+- To use a different pin, change `SLEEP_SWITCH_PIN` at the top of `stage6_eeg_test.cpp`. Only GPIO 0–21 can wake the chip, so use D0–D5 or D8–D10, not D6/D7. D0 and D1 are the EEG inputs, and D8–D10 are the SD card in Stage 5. To turn the feature off, set `USE_SLEEP_SWITCH` to `false`.
+
 ### Running it
 
 Set the stage line to `build_src_filter = +<stage6_eeg_test/>`, upload, and open the Serial Monitor. At start-up the program prints the first reading of each pin (with the amp boards connected, expect about 1670 mV), then the menu. **It prints nothing more until you type a command** (until you do, it prints a reminder every 15 s):
@@ -538,6 +555,7 @@ Set the stage line to `build_src_filter = +<stage6_eeg_test/>`, upload, and open
 | `g` | **FAKE SIGNAL** on/off: a 10 Hz sine + noise made in software instead of the pins |
 | `s` | Switches the fake sine between 10 Hz and 20 Hz (and back) |
 | `h` | Shows the menu again, with the measured sample rate, any lost samples, and the level of each pin |
+| `b 0.5 40 4 60` | **FILTER** for plot mode: band-pass low Hz, high Hz, order, and (optional) a notch at 60 Hz, then Enter. Order 0 = band-pass off; leave out the 4th number for no notch. The [slider page](#live-plot-with-filter-sliders) sets it for you. |
 
 ### Testing the code without the amp boards (`g`)
 
@@ -572,11 +590,61 @@ Install the VS Code extension **Teleplot** (by alexnesnes, ID `alexnesnes.telepl
 3. At the top left of Teleplot, choose the XIAO's COM port and 115200, then press **Open**.
 4. Type **`p`** in Teleplot's box for sending text to the board, and send it. Two graphs appear: `CH1_mV` and `CH2_mV`. To start plotting without typing anything, set `STARTUP_MODE` to `MODE_PLOT` instead.
 
-Every line the board prints that starts with `>` (for example `>CH1_mV:12.34`) becomes a point on a graph. Other lines, such as the menu and warnings, appear in Teleplot's console. The graphs are in mV at the ADC pin. Each channel's DC average is subtracted (the steady level of about 1670 mV, averaged over about the last 2 s), so the signal is centered on 0.
+Every line the board prints that starts with `>` becomes a point on a graph, for example `>CH1_mV:5120.000:12.34` (name, time in ms, value). Other lines, such as the menu and warnings, appear in Teleplot's console. The graphs are in mV at the ADC pin. Each channel's DC average is subtracted (the steady level of about 1670 mV, averaged over about the last 2 s), so the signal is centered on 0.
+
+The time in each line is when the board **took** the sample, counted from when sampling started. Without it, Teleplot would use the time each line reached the laptop, and USB delivers lines in bursts, so a smooth sine would look spiky. Because the time counts from the board's start, the date under the graph is meaningless. **After the board restarts (or a new upload), press Clear in Teleplot**, or the old points confuse the time axis.
 
 **Before uploading again, or before opening the Serial Monitor, press Close in Teleplot.** While Teleplot has the port open, the upload can't use it.
 
 To use the Arduino IDE's Serial Plotter instead, set `PLOT_FOR_TELEPLOT` to `false`. Each line then looks like `CH1_mV:12.34,CH2_mV:-5.67`.
+
+When the band-pass filter is on (`b 1 40 4`), plot mode also sends `CH1_filt_mV` and `CH2_filt_mV`, so Teleplot shows the filtered signal as two more graphs.
+
+If nothing on the laptop is reading the port, plot mode skips points instead of waiting, so no samples are lost. Type `h` to see how many were skipped.
+
+### Live plot with filter sliders
+
+[tools/stage6_live_plot.html](tools/stage6_live_plot.html) is a page made for this project. It plots CH1 and CH2 live, like Teleplot, and adds sliders for a **band-pass filter**. Each chart shows the unfiltered signal in gray and the filtered signal in color. The filter itself runs on the XIAO ([bandpass_filter.h](src/stage6_eeg_test/bandpass_filter.h)), so it's the same code the final device can use.
+
+**Starting it**
+
+1. Upload Stage 6. The filter needs the latest version of the program.
+2. Close PlatformIO's Serial Monitor, and press **Close** in Teleplot. Only one program can use the port at a time.
+3. Double-click `tools/start_live_plot.bat` in File Explorer, or run `tools\start_live_plot.bat` in the VS Code terminal. A black window opens, then the page opens at `http://localhost:8765/stage6_live_plot.html`. **Leave the black window open**: closing it stops the page.
+   - Use **Chrome** or **Edge**. Other browsers can't use USB serial ports.
+   - The script is needed because Chrome only allows USB access from a web address, not from a file opened by double-click. The small web server it starts can only be reached from this computer.
+4. Click **Connect to XIAO** and choose the XIAO ("USB JTAG/serial debug unit", on COM3 or similar). If it isn't listed, tick **list all serial ports** and try again.
+5. The page sends the filter settings and starts plot mode by itself. If the board restarts when the port opens, the page notices and sends them again.
+
+**The controls**
+
+| Control | What it does |
+|---|---|
+| **Band-pass on** | Untick to turn the band-pass off |
+| **60 Hz notch** | A narrow, deep cut at exactly 60 Hz that removes mains hum and leaves the EEG alone ([notch_filter.h](src/stage6_eeg_test/notch_filter.h)) |
+| **Clean EEG** preset | 0.5–40 Hz, order 4, plus the notch. The page starts with these settings. |
+| **Low cutoff** (0.1–30 Hz) | Removes what is slower than this, such as drift |
+| **High cutoff** (1–100 Hz) | Removes what is faster than this, such as 60 Hz hum |
+| **Order** (1–8) | How steep each edge is. Each step adds 20 dB per decade. Higher = sharper edges, but more delay and more wobble after a sudden jump. 2–4 is common for EEG. |
+| **Presets** | EEG 0.5–40 Hz, and the five bands |
+| **Board** buttons | The same letters as in the Serial Monitor. `f` and `n` results appear under **Messages from the board**. |
+| **View** | Time window, fixed or automatic Y scale, which lines to show, Pause |
+| **Spectrum (FFT)** | Shown next to each time plot: how big each frequency is (gray = unfiltered, color = filtered), with the EEG bands shaded and 60 Hz marked. Above it: the strongest frequency between 1 and 40 Hz, and the 60 Hz hum before and after the filter. **FFT window** = how many seconds it analyzes ("Same as time window", or 1–10 s). A longer window shows finer detail (resolution = 1 ÷ window) but reacts more slowly. **FFT range** and **FFT scale** (log or linear) change the view. The page calculates it from the plot data, the same way as the board's `f` mode. |
+
+The small chart under the sliders shows how much of each frequency the filter keeps: 0 dB = all of it, −20 dB = a tenth, −40 dB = a hundredth. The band is shaded and 60 Hz is marked, and the text below it says how much 60 Hz hum is left.
+
+Good to know:
+
+- Every change restarts the filter, so the filtered line wobbles for a moment after you move a slider. It takes longer with a low cutoff below 1 Hz.
+- For a narrow band such as Alpha (8–12 Hz), the middle of the band is also reduced a little (about 16% at order 4), because the two edges overlap.
+- **What the dB numbers mean:** how much a filter shrinks a frequency. −10 dB = about 1/3 of its size, −20 dB = 1/10, −40 dB = 1/100, −60 dB = 1/1000. Filters in a row add up: the amp board's own filter (about −10 dB at 60 Hz) plus this page's Clean EEG setting (about −50 dB) is about −60 dB.
+- A low-pass alone barely touches 60 Hz when its cutoff is near 60 Hz: at a 40 Hz cutoff and order 4, 60 Hz is only shrunk to about 12% (−19 dB), and a cutoff *at* 60 Hz only shrinks 60 Hz to 71% (−3 dB). That's why the notch is there: with it, 60 Hz is shrunk to about 0.3% (−50 dB).
+- The notch is 6 Hz wide (57–63 Hz, set by `NOTCH_Q`). For 50 Hz mains, change `LINE_FREQ_HZ` at the top of the page's script.
+- Hum harmonics above 125 Hz would fold into the EEG band at 250 samples/s (240 Hz would show up at 10 Hz). [Oversampling](#oversampling-why-the-adc-runs-at-2000s) removes them before that can happen.
+- The filter only changes the plot. `f` and `n` always use the unfiltered signal.
+- Press **Disconnect** before uploading or opening the Serial Monitor or Teleplot. Closing the tab works too: the page stops the board's output first.
+- The page **remembers your filter and View settings** in this browser, so a reload keeps them. Pause always starts off. Click **Clean EEG** to go back to the recommended filter.
+- To try the page without a board, open `http://localhost:8765/stage6_live_plot.html?demo`. It plots made-up data (a 10 Hz sine, 60 Hz hum, drift and noise) and filters it with the same response as the board.
 
 ### Frequency mode (`f`)
 
@@ -597,6 +665,22 @@ Every 0.5 s, the program takes the last 2 s of each channel (500 samples), subtr
 | `!! AT 0 V` | A reading fell to 100 mV or less |
 | `!! FLAT LINE` | Less than 3 mV RMS of signal: only the ADC's own noise |
 | `!! STRONG 60 Hz NOISE` | More power at 58–62 Hz than in all five EEG bands together |
+
+### Oversampling: why the ADC runs at 2000/s
+
+An ADC can only tell frequencies apart up to **half** its sampling rate. Anything higher **folds** (aliases) down to a lower frequency. At 250 samples/s, 240 Hz looks exactly like 10 Hz, 480 Hz like 20 Hz, and 180 Hz like 70 Hz. Mains hum has harmonics at 120, 180, 240, 300 Hz and so on. The amp board's analog filter only rolls off slowly (about 10 dB per decade), so they reach the ADC. Once they've folded into the EEG band, no filter can tell them apart from real EEG, and a folded 240 Hz looks just like alpha.
+
+Since the analog front end can't change, Stage 6 fixes it in software:
+
+1. The ADC reads each channel **8× faster**: 2000 times per second. Frequencies up to 1000 Hz now arrive as themselves instead of folding.
+2. A steep digital **low-pass** (80 Hz, order 8) removes everything above 80 Hz, including all those harmonics. Below 60 Hz it changes nothing.
+3. Only **every 8th** value is kept. That gives 250 samples per second, so the plot, FFT, filters, noise test and slider page all work as before.
+
+In a simulation with a 1 Hz signal plus hum and its harmonics, the folded spike at 10 Hz (from 240 Hz) went from 150 mV to 0.016 mV, and the 20–50 Hz spikes disappeared. The 1 Hz signal was unchanged. The 60 Hz hum itself still gets through, because it's below 80 Hz; the 60 Hz notch on the slider page removes it.
+
+Only frequencies above 1000 Hz can still fold, and mains hum has little there. Set `OVERSAMPLE_FACTOR` to 16 to move that limit to 2000 Hz. At start-up, the board prints how long one ADC reading takes and how busy the faster sampling keeps the CPU. If `h` shows **late** readings, lower `OVERSAMPLE_FACTOR`.
+
+Oversampling can't fix **clipping**. If the hum is so big that it hits 0 V or the top of the ADC range (like with a floating, unconnected input), the clipped parts of the signal are lost.
 
 ### Checking for alpha with eyes closed
 
@@ -647,7 +731,7 @@ The noise test records 10 s with the input held at a fixed voltage, then prints 
 - `f`: `!! STRONG 60 Hz NOISE`, or a large `60 Hz = ...%` value.
 - Usual causes: an electrode not touching the skin well (dry gel, hair), a missing reference or ground electrode, a missing GND wire between the boards, long loose electrode leads, the laptop charger plugged in, or power cords and lights nearby.
 - Try: clean the skin and re-gel the electrodes, connect the reference electrode, unplug the laptop charger, twist the electrode leads together, and move away from power cords.
-- **A 10 Hz peak that isn't alpha:** at 250 samples/s, mains noise at 240 Hz (4 × 60 Hz) shows up at exactly 10 Hz if the amp board's low-pass filter doesn't remove it. Real alpha comes and goes with eyes closed and open; this false peak doesn't. To check, set `SAMPLE_RATE_HZ` to 256: the false peak moves to 16 Hz, and real alpha stays near 10 Hz.
+- **A 10 Hz peak that isn't alpha:** mains noise at 240 Hz (4 × 60 Hz) folds to exactly 10 Hz when sampled at 250/s. [Oversampling](#oversampling-why-the-adc-runs-at-2000s) prevents this (it's on by default). If you still see a steady 10 Hz peak, check it the same way as alpha: real alpha comes and goes with eyes closed and open, a false peak doesn't.
 
 **Flat line**
 
@@ -662,6 +746,13 @@ The noise test records 10 s with the input held at a fixed voltage, then prints 
 - `f`: `!! SATURATED HIGH` or `!! AT 0 V`.
 - Usual causes: the electrodes were just connected and the amp's filters haven't settled yet (wait 10–30 s), a loose electrode, big movements, or a wrong amp reference voltage (its middle should be 2.5 V, which is about 1.67 V at the pin).
 
+**Mirror images around 60 Hz (mixing)**
+
+- A test tone shows up a second time at **60 Hz minus its frequency**: 55 Hz also appears at 5 Hz, 50 Hz at 10 Hz, and 25 Hz at 35 Hz.
+- This isn't folding from sampling, which mirrors around 125 Hz or 1000 Hz, never 60 Hz. The signal is **mixing with the 60 Hz hum**: something before the ADC is pushed out of its straight-line range (the amp near its limits, or its input overloaded by hum), and that creates new frequencies at 60 − f and 60 + f.
+- **Software can't remove a mixing product that lands inside the EEG band**, because by the time it's sampled it looks exactly like real signal. Products above 35 Hz are removed by the band-pass.
+- What reduces it: **less hum at the input** (generator ground wired straight to the circuit's ground, short twisted leads, battery power), and **realistic signal sizes**. The mixing grows with both the hum and the test signal, so a test signal 100× bigger than EEG makes it far worse than real EEG would.
+
 **Other things you'll see**
 
 - A slowly wandering line and a large delta power: movement, sweat, or an electrode slowly shifting. Some of this is normal. Sit still and check the electrode contact.
@@ -674,11 +765,15 @@ All of these are at the top of `stage6_eeg_test.cpp`:
 | Setting | Default | Meaning |
 |---|---|---|
 | `EEG_CH1_PIN`, `EEG_CH2_PIN` | `A0`, `A1` | The pins for channel 1 and channel 2 |
-| `SAMPLE_RATE_HZ` | 250 | Samples per second, per channel |
-| `ADC_READS_PER_SAMPLE` | 1 | ADC readings averaged into each sample |
+| `SAMPLE_RATE_HZ` | 250 | Samples per second, per channel, after oversampling |
+| `OVERSAMPLE_FACTOR` | 8 | The ADC runs this many times faster (8 → 2000/s). 16 → 4000/s. 1 = off. |
+| `ANTI_ALIAS_CUTOFF_HZ`, `ANTI_ALIAS_ORDER` | 80, 8 | The low-pass that runs at the fast ADC rate, before every 8th value is kept |
+| `ADC_READS_PER_SAMPLE` | 1 | ADC readings averaged into each ADC reading (keep 1 with oversampling) |
 | `DIVIDER_R_TOP_OHMS`, `DIVIDER_R_BOTTOM_OHMS` | 10000, 20000 | The divider resistors (amp output → pin, pin → GND) |
 | `AMP_GAIN` | 1990 | Gain of one amp board. Total gain = `AMP_GAIN` × divider ratio |
-| `PLOT_FOR_TELEPLOT` | true | `false` = Arduino IDE Serial Plotter format |
+| `PLOT_FOR_TELEPLOT` | true | `false` = Arduino IDE Serial Plotter format. The slider page needs `true`. |
+| `FILTER_START_LOW_HZ`, `FILTER_START_HIGH_HZ`, `FILTER_START_ORDER`, `FILTER_START_NOTCH_HZ` | 0.5, 40, 0, 0 | The filter at power-up. Order 0 = band-pass off, notch 0 = notch off. (The slider page sends its own settings when it connects.) |
+| `NOTCH_Q` | 10 | How narrow the notch is: width = 60 Hz / Q = 6 Hz. Must match `NOTCH_Q` in the page. |
 | `DC_AVERAGE_SECONDS` | 2.0 | How long the DC average (subtracted in plot mode) covers |
 | `FFT_WINDOW_MS`, `FFT_EVERY_MS` | 2000, 500 | Analyze the last 2 s, every 0.5 s |
 | `FFT_SIZE` | 512 | FFT points: a power of 2, at least the samples in the window |
@@ -688,6 +783,175 @@ All of these are at the top of `stage6_eeg_test.cpp`:
 | `NOISE_TEST_SECONDS` | 10 | Length of the noise test |
 | `FAKE_...` | | The fake signal: level, sine sizes, noise, and the two frequencies |
 | `STARTUP_MODE` | `MODE_QUIET` | The mode at power-up. `MODE_PLOT` starts plotting right away. |
+| `USE_SLEEP_SWITCH`, `SLEEP_SWITCH_PIN` | true, `D3` | The [sleep switch](#sleep-switch-charging-only): switch to GND = deep sleep, open = run |
+
+## Stage 7: EEG stream for the stress study
+
+Stage 7 sends both EEG channels to the laptop, where the [stress-study app](#stress-study-app-pythonstress_task) runs the experiment and records everything. It samples exactly like Stage 6: the ADC reads each channel 2000 times per second, the 80 Hz anti-aliasing filter runs, and 250 samples per second per channel are kept. No filtering is done after that, so the laptop gets the raw signal. The camera, SD card and WiFi aren't used.
+
+Stage 7 uses Stage 6's `bandpass_filter.h` (it includes it from `src/stage6_eeg_test/`), so keep the Stage 6 folder.
+
+### Wiring
+
+The same as [Stage 6](#wiring-the-two-amp-boards), with the electrodes on the forehead:
+
+| Channel | XIAO pin | Electrode |
+|---|---|---|
+| CH1 | **A0** (D0) | **Fp1**: forehead, above the left eye |
+| CH2 | **A1** (D1) | **Fp2**: forehead, above the right eye |
+
+- Each amp board output goes through its own 10 kΩ / 20 kΩ divider to its pin.
+- All grounds are connected: both amp boards and the XIAO.
+- The reference and ground electrodes go where your amp boards' design says, often an earlobe or the bone behind the ear.
+- Fp1/Fp2 sit right above the eyes, so **blinks and eye movements show up as big slow waves**. That's normal for these positions. Ask the participant to keep the eyes on the cross and blink normally.
+- If the **"Inst Amp Gain"** pot isn't set to give 1990×, put the real gain in `AMP_GAIN` at the top of `stage7_eeg_stream.cpp`. It ends up in every session's `meta.json`.
+
+### What the board sends
+
+Upload Stage 7 (`build_src_filter = +<stage7_eeg_stream/>`). It waits for commands. You can try them in the Serial Monitor (type them and press Enter):
+
+| Command | What it does |
+|---|---|
+| `start` | Starts streaming. `sample_index` starts again at 0. |
+| `stop` | Stops streaming. |
+| `info` | One line of JSON: firmware version, sample rate, pins, electrodes, divider ratio, gains, and whether streaming and the fake signal are on. |
+| `fake` (or `fake on`, `fake off`) | Switches the **fake signal** on/off: made-up EEG instead of the pins (1/f background noise + alpha around 10 Hz + some beta). |
+| `fake_stress on` / `fake_stress off` | Fake signal only: half the alpha and twice the beta, like stress. |
+| `help` | Lists the commands. |
+
+While streaming, the board prints one line per sample, 250 per second:
+
+```
+sample_index,ch1_mV,ch2_mV
+1234,1672.41,1658.03
+```
+
+- The values are **mV at the ADC pin, with the DC level not removed** (about 1670 mV). To get µV at the electrodes, subtract the average, then multiply by 1000 / `total_gain` (from `info`).
+- `sample_index` goes up by exactly 1 every 4 ms, because it comes from the hardware timer. If a sample is ever lost, on the board or because the laptop didn't read fast enough, its number is simply missing, and the laptop can see the gap.
+- Every other line starts with `#` (messages, and warnings like `# WARNING: 3 sample(s) not sent`), except the answer to `info`, which starts with `{`. So a line that starts with a digit is always data.
+- The stream is about 6 KB/s. The XIAO's USB port always runs at full USB speed (the baud rate setting is ignored), and the board keeps an 8 KB buffer for short pauses on the laptop's side.
+
+## Stress study app (python/stress_task)
+
+A Python program for the laptop. It runs the experiment on screen and records the EEG from Stage 7 at the same time.
+
+```
+python/stress_task/stress_task.py   <- the screens and the study settings (start here)
+python/stress_task/eeg_link.py      <- talks to the board, records eeg.csv + events.csv, signal checks, simulator
+python/stress_task/arithmetic.py    <- makes the arithmetic questions
+python/requirements.txt             <- the Python packages it needs (pyserial)
+```
+
+### Setup (once per laptop)
+
+1. Install **Python 3.10 or newer** from python.org. In the installer, tick **"Add python.exe to PATH"**, and keep **"tcl/tk and IDLE"** ticked: that's tkinter, the window toolkit the app uses.
+2. In the VS Code terminal, in the project folder, make a **virtual environment** (a private set of Python packages for this project) and install the packages:
+
+   ```
+   python -m venv python\.venv
+   python\.venv\Scripts\activate
+   pip install -r python\requirements.txt
+   ```
+
+   On macOS/Linux: `python3 -m venv python/.venv`, then `source python/.venv/bin/activate`, then the same `pip install`.
+   If PowerShell says running scripts is disabled, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once. Or skip activating and use `python\.venv\Scripts\python.exe` instead of `python` below.
+
+### Running a session
+
+1. Upload **Stage 7** to the XIAO. Close the PlatformIO Serial Monitor, Teleplot and the live plot page: only one program can use the port.
+2. **Run the laptop on battery** (charger unplugged). See the [safety rules](#safety-and-ethics-rules).
+3. Start the app:
+
+   ```
+   python\.venv\Scripts\activate
+   python python\stress_task\stress_task.py
+   ```
+
+4. **Start screen** (operator):
+   - **Participant ID**: a code like `P01`, **never a name**.
+   - **EEG source**: the XIAO's COM port (Espressif boards are listed first). `Simulated (no board)` makes fake EEG on the laptop, so no XIAO is needed.
+   - **Fake EEG (no hardware)**: the XIAO sends its fake signal instead of reading the pins (no amp boards needed).
+   - **Quick test**: short durations, whole flow in about 3 minutes.
+   - Tick **both safety items**. Start stays greyed out until they are ticked.
+   - Click **Start session**.
+5. **Signal check** (operator): a live plot of both channels, plus a flag for each: OK, FLAT LINE, CLIPPING, VERY LARGE, or STRONG 60 Hz. Ask the participant to blink and clench the jaw to see that the electrodes pick things up. Click **Continue** when both are calm and say OK.
+6. From here on, the participant goes through the steps below. Each part starts with an instruction screen ("press SPACE when ready"), and timed parts move on by themselves.
+
+| Part | Normal | Quick test |
+|---|---|---|
+| Baseline: fixation cross, eyes open, "Sit still and relax." | 60 s | 10 s |
+| Practice: arithmetic, measures the average response time (correct answers) | 5 min | 30 s |
+| Easy condition: blocks of arithmetic. Time limit = 3 × average practice time, neutral feedback | 5 blocks of 30 s | 2 blocks of 10 s |
+| Hard condition: limit = 0.9 × average practice time, "Wrong" / "Too slow", a countdown bar, and a performance bar that always shows the participant below a fake "average" | 5 blocks of 30 s | 2 blocks of 10 s |
+| After every block: "How stressed did you feel during that block?" (1–10 slider), then rest (fixation cross) | rest 20 s | rest 5 s |
+| End: "Done, thank you." plus a short debrief | | |
+
+- The arithmetic: an expression whose answer is one digit (e.g. `12 − 3 × 2`), answered with the number keys or by clicking 0–9.
+- **Esc** stops the session at any time (it asks first). Everything recorded so far is kept, and `meta.json` says `"completed": false`. **F11** switches full screen.
+- The small grey line at the bottom shows the EEG status: samples saved, rate, lost samples. It turns **red** if no data is arriving.
+
+**Testing without hardware:** choose `Simulated (no board)` and tick **Quick test**. The whole flow runs in about 3 minutes with fake EEG. With any fake EEG, the signal switches to "stressed" (less alpha, more beta) during the hard blocks. That gives you test data where the analysis should find a difference.
+
+### What it saves
+
+Every session gets its own folder: `data/<participant_id>_<date>_<time>/`, for example `data/P01_2026-11-13_14-03-22/`.
+
+**`eeg.csv`**: one row per sample, 250 per second, from the start screen to the end.
+
+| Column | Meaning |
+|---|---|
+| `sample_index` | 0, 1, 2 ... one every 4 ms. **Use this for timing:** time in seconds = `sample_index / 250`. A jump means lost samples. |
+| `host_time` | Seconds since the session started, when the laptop *received* the line. USB delivers lines in bursts, so this jitters by a few ms; it's there as a check. |
+| `ch1_mV`, `ch2_mV` | Fp1 and Fp2, mV at the ADC pin, DC level not removed |
+
+**`events.csv`**: one row per event, stamped with the `sample_index` of the newest sample received at that moment, so events and EEG line up exactly (within the USB delay of a few ms).
+
+| Event | When / details |
+|---|---|
+| `session_start`, `session_end` / `session_aborted` | start and end of the session |
+| `signal_check_start`, `signal_check_end` | the signal check (with the final quality flags) |
+| `baseline_start`, `baseline_end` | the baseline |
+| `practice_start`, `practice_end` | practice. `practice_end` has the average RT and both time limits. |
+| `condition_start`, `condition_end` | `condition=easy` or `hard` |
+| `block_start`, `block_end` | `condition`, `block` number |
+| `question_shown` | the question and its correct answer |
+| `question_answered` | answer, `correct=yes/no`, `rt_ms` |
+| `question_timeout` | no answer within the time limit |
+| `question_unanswered` | the block ended while a question was on screen |
+| `rating` | `value=1..10` (+ condition and block) |
+| `rest_start`, `rest_end` | rest after each block |
+| `fake_stress_on`, `fake_stress_off` | fake EEG only: the fake signal switched to/from "stressed" |
+| `dropped_samples` | `missing=N` samples lost (a gap in `sample_index`) |
+| `stream_stalled`, `stream_restarted`, `stream_resumed` | no data for 2 s; the board restarted (`sample_index` keeps counting up, and the estimated gap is noted) |
+| `board_message`, `connection_lost` | messages from the board (`#` lines), USB unplugged |
+
+**`meta.json`**: participant ID, start time, whether it completed, EEG source (`real`, `fake_on_board` or `simulated`), sample rate, amp gain, divider ratio, total gain, the board's full `info`, average practice RT, both time limits, all durations and settings, a summary of the results per condition (accuracy, mean RT, timeouts), all ratings, and the recording counts (samples, lost samples, restarts).
+
+### Settings
+
+All at the top of `stress_task.py`:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `BASELINE_S`, `PRACTICE_S`, `BLOCKS_PER_CONDITION`, `TASK_BLOCK_S`, `REST_S` | 60, 300, 5, 30, 20 | The durations |
+| `QUICK_...` | 10, 30, 2, 10, 5 | The same for **Quick test** |
+| `CONDITION_ORDER` | `("easy", "hard")` | Use `("hard", "easy")` for half the participants to counterbalance |
+| `EASY_TIME_LIMIT_FACTOR`, `HARD_TIME_LIMIT_FACTOR` | 3.0, 0.9 | Time limit per question = factor × average practice RT |
+| `HARD_MIN_TIME_LIMIT_S`, `PRACTICE_TIME_LIMIT_S` | 1.0, 10 | Shortest hard limit; practice time-out (not counted in the average) |
+| `DIFFICULTY` | 2 for all | Question level per part (1–3, see `arithmetic.py`) |
+| `FAKE_AVERAGE_MIN_PCT`, `FAKE_AVERAGE_MARGIN_PCT` | 75, 15 | The fake "average" is at least 75%, and at least 15 points above the participant |
+| `DEBRIEF_TEXT` | | The debrief note on the end screen |
+
+The signal-check thresholds (flat line, clipping, very large, 60 Hz) are at the top of `eeg_link.py`.
+
+### Safety and ethics rules
+
+- **Electrical safety:** whenever electrodes are on a person, the **laptop runs on battery** with the charger unplugged, and **nothing plugged into the wall** (bench power supply, function generator, charger) is connected to the circuit. The app makes the operator confirm this before every session.
+- **Consent first:** only start after the participant has given consent. The app makes the operator confirm this too.
+- **Participants can stop at any time**, without giving a reason. Press Esc. Also stop if the participant seems distressed.
+- **The hard condition is designed to be stressful**, and it uses **deception**: the "average" score is fake, and the time limit is set so most people can't keep up. Run the study only as approved for your course (and IRB, if it applies). **Debrief every participant** afterwards. The end screen shows a short debrief note; also explain it in person and answer their questions.
+- **Privacy:** participant **IDs only, never names**, in the app and in file names. If you must link IDs to people, keep that list on paper or wherever your approval says, never in this project. `data/` is in `.gitignore`: **never commit, upload or share participant data** outside the storage your study approval allows.
+- This is a student research setup, **not a medical device**. Don't use it for diagnosis.
 
 ---
 
@@ -719,4 +983,14 @@ All of these are at the top of `stage6_eeg_test.cpp`:
 | Stage 6: upload fails, or Teleplot / the Serial Monitor can't open the port | Only one program can use the port. Press **Close** in Teleplot before uploading or opening the Serial Monitor, and close the Serial Monitor before opening Teleplot. |
 | Stage 6: Teleplot shows no graphs | Type `p` (plot mode) in Teleplot's send box. Lines must start with `>`, so check that `PLOT_FOR_TELEPLOT` is `true`. |
 | Stage 6: `[WARNING] ... sample(s) were thrown away` | Nothing was reading the output fast enough, usually because no Serial Monitor or Teleplot was open during plot mode. Open one, or type `x`. |
+| Stage 6 slider page: "Could not open the port" | The Serial Monitor or Teleplot still has it. Close them (Teleplot: **Close**), then press **Connect to XIAO** again. |
+| Stage 6 slider page: "The browser blocked USB access" | The page was opened as a file. Start it with `tools/start_live_plot.bat`, so the address starts with `http://localhost`. |
+| Stage 6 slider page: no filtered (colored) line | Tick **Filter on**. If it's ticked, upload the latest Stage 6: older versions don't have the filter. |
+| Stress app: `ModuleNotFoundError: No module named 'serial'` | The virtual environment isn't active, or the packages aren't installed. Run `python\.venv\Scripts\activate`, then `pip install -r python\requirements.txt`. |
+| Stress app: `No module named 'tkinter'` | Python was installed without tcl/tk. Run the python.org installer again, choose **Modify**, and tick **tcl/tk and IDLE**. |
+| Stress app: "Could not open COM3" | Another program has the port: the Serial Monitor, Teleplot or the live plot page. Close it and click Start again. |
+| Stress app: "No answer from the board" | Stage 7 isn't uploaded (the message says so if it sees Stage 6), the wrong COM port is chosen, or the board is in deep sleep (Stage 6's sleep switch). Upload Stage 7 and click **Refresh**. |
+| Stress app: the status line turns red ("EEG PROBLEM") | No data is arriving: check the USB cable. Everything recorded so far is saved, and `events.csv` notes `stream_stalled`. If the board restarted, the app starts the stream again by itself (`stream_restarted`). |
+| Stress app: `dropped_samples` events | The laptop didn't read fast enough. Close other heavy programs, plug the XIAO straight into the laptop (no hub), and keep the laptop out of power-saving mode. |
+| Stage 7: the Serial Monitor shows only `#` lines | Streaming hasn't started. Type `start` and press Enter (`stop` to end). |
 | Stage 6: a channel reads about 0 mV | See [Flat line](#what-a-good-and-a-bad-signal-look-like): check the wire from the amp output through the divider to A0/A1, the GND wire, and the amp board's power. |

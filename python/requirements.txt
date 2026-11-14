@@ -1,0 +1,5 @@
+# Python packages for the stress-task app (python/stress_task/).
+# Install them into a virtual environment (see the README):
+#     pip install -r python/requirements.txt
+# tkinter (the window toolkit) comes with Python itself.
+pyserial>=3.5
