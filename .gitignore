@@ -9,6 +9,10 @@ include/wifi_secrets.h
 
 # Stress study: participant recordings. NEVER commit participant data.
 data/
+# Fake sessions (python -m analysis.make_synthetic_data) and analysis reports
+# (they list participant IDs and per-section results)
+data_synthetic/
+analysis_results/
 
 # Python
 python/.venv/

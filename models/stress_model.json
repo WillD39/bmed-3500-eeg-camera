@@ -1,0 +1,147 @@
+{
+  "model_version": "2026-11-13 23:40:04",
+  "trained_on": "data_synthetic",
+  "label_rule": "condition",
+  "training_participants": 6,
+  "training_sections": 334,
+  "cross_validation": {
+    "accuracy": 0.6856287425149701,
+    "auc": 0.7776221264367816,
+    "sensitivity": 0.7,
+    "specificity": 0.6724137931034483,
+    "mean_participant_accuracy": 0.6853344469981401
+  },
+  "sample_rate_hz": 250,
+  "channels": [
+    "Fp1",
+    "Fp2"
+  ],
+  "section_samples": 1000,
+  "welch": {
+    "window": "hann (periodic)",
+    "window_samples": 500,
+    "step_samples": 250,
+    "pieces": 3,
+    "detrend": "subtract each piece's mean",
+    "freq_resolution_hz": 0.5
+  },
+  "bands_hz": {
+    "theta": [
+      4.0,
+      8.0
+    ],
+    "alpha": [
+      8.0,
+      13.0
+    ],
+    "beta": [
+      13.0,
+      30.0
+    ]
+  },
+  "band_bins": {
+    "theta": [
+      8,
+      15
+    ],
+    "alpha": [
+      16,
+      25
+    ],
+    "beta": [
+      26,
+      59
+    ]
+  },
+  "total_band_hz": [
+    1.0,
+    40.0
+  ],
+  "total_bins": [
+    2,
+    79
+  ],
+  "filter": {
+    "description": "Butterworth high-pass 1 Hz order 4, Butterworth low-pass 40 Hz order 4, notch 60 Hz Q 10; biquads in transposed direct form II, started settled at the section's first value after removing the section mean",
+    "sos_b0_b1_b2_a1_a2": [
+      [
+        0.9903183308269748,
+        -1.9806366616539497,
+        0.9903183308269748,
+        -1.9803238591189336,
+        0.9809494641889657
+      ],
+      [
+        0.9771553032665655,
+        -1.954310606533131,
+        0.9771553032665655,
+        -1.954001961679803,
+        0.954619251386459
+      ],
+      [
+        0.17540986643875933,
+        0.35081973287751866,
+        0.17540986643875933,
+        -0.8099502989391326,
+        0.51158976469417
+      ],
+      [
+        0.1303815354324759,
+        0.2607630708649518,
+        0.1303815354324759,
+        -0.6020332022574448,
+        0.12355934398734861
+      ],
+      [
+        0.9524704515649992,
+        -0.11961222898017232,
+        0.9524704515649992,
+        -0.11961222898017232,
+        0.9049409031299985
+      ]
+    ]
+  },
+  "rejection": {
+    "clip_low_mv": 100.0,
+    "clip_high_mv": 3000.0,
+    "flat_rms_min_uv": 1.0,
+    "peak_to_peak_max_uv": 200.0,
+    "line_noise_max_uv": 20.0,
+    "min_baseline_sections": 5
+  },
+  "feature_names": [
+    "Fp1_theta",
+    "Fp1_alpha",
+    "Fp1_beta",
+    "Fp2_theta",
+    "Fp2_alpha",
+    "Fp2_beta"
+  ],
+  "features": "log(relative band power / median over the session's good baseline sections)",
+  "scaler_mean": [
+    0.12658484700268754,
+    -0.36845542735208187,
+    0.199050390039689,
+    0.050204337110347975,
+    -0.3493866167215155,
+    0.13313338275112271
+  ],
+  "scaler_std": [
+    0.4247224892348891,
+    0.5560814254859978,
+    0.5773318248921031,
+    0.41777280248692433,
+    0.534568584180385,
+    0.5698188424175001
+  ],
+  "coefficients": [
+    -0.2912050019187222,
+    -0.5829803167374368,
+    0.18126252987275868,
+    0.08335962969498538,
+    -0.43392991832568106,
+    0.9966894474618474
+  ],
+  "intercept": -0.028614273582537895,
+  "decision_threshold": 0.5
+}
