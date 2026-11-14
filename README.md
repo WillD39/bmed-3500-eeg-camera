@@ -1,6 +1,6 @@
 # XIAO ESP32S3 Sense: Camera + SD Rolling Buffer
 
-A PlatformIO project (Arduino framework) for the Seeed XIAO ESP32S3 Sense with its camera and microSD expansion board. It is built in stages. Each stage is a separate program, and you upload one at a time. Stage 5 is the main program: it combines Stages 3 and 4. Stage 6 is a separate test bench for the two EEG amplifier boards, used before they are connected to the camera code. Stage 7 streams the EEG to a laptop app ([python/stress_task/](python/stress_task/)) that runs a stress vs. no-stress study and records everything.
+A PlatformIO project (Arduino framework) for the Seeed XIAO ESP32S3 Sense with its camera and microSD expansion board. It is built in stages. Each stage is a separate program, and you upload one at a time. Stage 5 is the camera program: it combines Stages 3 and 4. Stage 6 is a separate test bench for the two EEG amplifier boards, used before they are connected to the camera code. Stage 7 streams the EEG to a laptop app ([python/stress_task/](python/stress_task/)) that runs a stress vs. no-stress study and records everything. The recordings train a stress classifier ([python/analysis/](python/analysis/)), and **Stage 8** runs that classifier live on the board: Stage 5's camera, triggered by the EEG.
 
 ```
 platformio.ini                      <- board settings + the line that picks the stage
@@ -14,7 +14,8 @@ src/stage4_wifi_files/              <- Stage 4: browse the SD card over WiFi
 src/stage5_main/                    <- Stage 5: Stages 3 + 4 in one program, two modes
 src/stage6_eeg_test/                <- Stage 6: test bench for the two EEG amp boards
 src/stage7_eeg_stream/              <- Stage 7: streams both EEG channels to the laptop
-tools/                              <- Stage 6 live plot page (with filter sliders)
+src/stage8_live_stress/             <- Stage 8: Stage 5 + live EEG stress detection (triggers the camera)
+tools/                              <- Stage 6 live plot page (with filter sliders), Stage 8 laptop test
 python/stress_task/                 <- the stress-study app (runs on the laptop, records EEG)
 python/analysis/                    <- trains + tests the stress classifier, exports it for the ESP32
 python/requirements.txt             <- Python packages for the app and the analysis
@@ -49,6 +50,7 @@ build_src_filter = +<stage1_sd_test/>
 | Stage 5  | `build_src_filter = +<stage5_main/>`           |
 | Stage 6  | `build_src_filter = +<stage6_eeg_test/>`       |
 | Stage 7  | `build_src_filter = +<stage7_eeg_stream/>`     |
+| Stage 8  | `build_src_filter = +<stage8_live_stress/>`    |
 
 Then:
 
@@ -59,7 +61,7 @@ Then:
 From a terminal, `pio run -t upload -t monitor` does steps 2 and 3 together.
 
 > **Missed the start-up messages?** The XIAO uses native USB, so anything it prints before the monitor opens is lost. Each program waits about 1.5 s for you, but if you still miss the output:
-> Stage 1: type `r` · Stage 2: type `r` · Stage 3: type `s` · Stage 4: type `i` · Stage 5: type `s` (RECORDING) or `i` (BROWSER) · Stage 6: type `h` · Stage 7: type `info` and press Enter · or press the **RESET** button.
+> Stage 1: type `r` · Stage 2: type `r` · Stage 3: type `s` · Stage 4: type `i` · Stage 5: type `s` (RECORDING) or `i` (BROWSER) · Stage 6: type `h` · Stage 7: type `info` and press Enter · Stage 8: type `s` and press Enter (RECORDING) or `i` (BROWSER) · or press the **RESET** button.
 
 ---
 
@@ -975,6 +977,7 @@ python/analysis/model.py                <- labels, leave-one-participant-out tes
 python/analysis/export.py               <- writes include/stress_model.h, the test vector, models/stress_model.json
 python/analysis/make_synthetic_data.py  <- makes fake participants in data_synthetic/
 python/analysis/self_check.py           <- checks the math against scipy and the exported files
+python/analysis/check_firmware.py       <- checks Stage 8's live detector against this code (see Stage 8)
 ```
 
 ### Setup
@@ -1072,6 +1075,107 @@ After the first real recordings, check the rejection table. If most sections are
 
 ---
 
+## Stage 8: Live stress detection + camera
+
+Stage 8 is **Stage 5** (camera ring buffer, triggered events, SD card, BROWSER mode, running without a card) **plus the EEG stress detector** in RECORDING mode. When the stress model says "higher stress" 3 times in a row, the camera saves an event, as if someone had pressed BOOT. WiFi stays **off** in RECORDING mode, as in Stage 5.
+
+```
+src/stage8_live_stress/stage8_main.cpp     setup() + loop(), banner, BOOT button, SD card (as Stage 5)
+src/stage8_live_stress/recording_mode.cpp  Stage 5's recording mode + starts the EEG + writes stress_log.csv
+src/stage8_live_stress/eeg_stress.cpp      EEG sampling (as Stage 7) + the EEG task: prints, logs, triggers
+src/stage8_live_stress/stress_dsp.h        the math for one 4-s section (a copy of signal_processing.py)
+src/stage8_live_stress/stress_detector.h   countdown -> 60 s baseline -> one prediction per second
+src/stage8_live_stress/stress_selftest.h   the "selftest" command
+src/stage8_live_stress/fake_eeg.h          the fake EEG signal (same as Stage 7)
+src/stage8_live_stress/browser_mode.cpp, camera.cpp   copied unchanged from Stage 5
+include/stress_model.h, include/stress_model_testvector.h   made by python/analysis (don't edit)
+```
+
+### How it works
+
+1. **Start-up:** RECORDING mode as in Stage 5 (camera, SD card, photo every 2 s). Then the EEG starts: Fp1 = **A0**, Fp2 = **A1** (wiring as in [Stage 6](#wiring-the-two-amp-boards)), sampled exactly like Stage 7 (ADC at 2000/s, 80 Hz anti-alias filter, 250 samples/s). Sampling and the stress math run in their own tasks on core 1. The camera task has core 0.
+2. **Baseline:** a 5 s countdown (`Sit still, eyes open, relax`), then **60 s**: 15 sections of 4 s. Each section gets the same quality checks and 6 relative band powers as in the Python analysis. The **median** of each feature over the good sections is this person's normal. If fewer than 5 sections are good, it says why (e.g. `Fp1: too big (blink/movement)`) and starts the baseline again.
+3. **Live, once per second:** the newest 4 s of both channels go through the exact steps of `python/analysis`, using only the numbers in `include/stress_model.h`: filters, quality checks, Welch, relative theta/alpha/beta, `log(feature / baseline median)`, scaler, logistic regression, probability.
+   - If either channel fails a check: `Poor signal - no prediction (Fp1: ...; Fp2: ...)`. The run of high predictions starts again from 0.
+   - Otherwise one line per second, for example:
+     `[EEG]   312.0 s  p=0.81 [########--] 2/3 high | Fp1 th +0.12 al -0.45 be +0.33 | Fp2 th +0.10 al -0.41 be +0.36`
+     (the 6 features: 0 = same as baseline, negative = less than baseline).
+4. **Trigger:** p ≥ 0.5 (`DECISION_THRESHOLD`) for **3 predictions in a row** → `sendTrigger(p, TRIGGER_FROM_EEG)` → `-> TRIGGER sent to the camera`. The camera saves 2 photos from before and 2 from after, exactly like a BOOT press. The **10 s cooldown** still applies: triggers during it are printed and ignored. After a trigger, the count starts again from 0.
+5. **Logging:** every baseline section and prediction goes into `stress_log.csv` in the session folder. The EEG task never touches the SD card: it queues the lines and the camera task writes them after each photo. Without a card they are only printed.
+
+### Running it
+
+1. Run the analysis at least once, so `include/stress_model.h` exists. It's in the repo, currently trained on the **fake** data. Retrain on real data before using it on people: see [Stress analysis](#stress-analysis-pythonanalysis).
+2. Set `build_src_filter = +<stage8_live_stress/>` in `platformio.ini`, upload, open the Serial Monitor.
+3. **Commands: type them and press Enter** (Stage 8 has commands longer than one letter):
+
+| Command | What it does |
+|---|---|
+| `t` | Trigger a camera event (like BOOT) |
+| `s` | Status, including the EEG: phase, baseline, last probability, triggers, lost samples |
+| `selftest` | Runs the board's stress math on the test section from Python and prints **PASS/FAIL** with the largest differences (limit 0.001). Also shows how long one section takes. |
+| `rebaseline` | Records a new 60 s baseline (after re-attaching electrodes, or a new person) |
+| `fake` (or `fake on`, `fake off`) | Fake EEG instead of the pins (no amp boards needed). Switching starts a new baseline. |
+| `fake_stress on` / `fake_stress off` | Fake EEG becomes "stressed" (less alpha, more beta) / relaxed |
+| `w`, `a`, `b`, `help` | BROWSER mode, BROWSER mode on the board's own WiFi, BOOT state, list of commands |
+
+### Testing with the fake signal (no amp boards)
+
+1. Upload Stage 8 (with an SD card in), open the Serial Monitor, wait for the `RECORDING` banner.
+2. Type `selftest` + Enter. Expect `[SELFTEST] PASS: max feature difference 0.00000x ...`. FAIL means the board doesn't compute the same numbers as Python: see the troubleshooting table.
+3. Type `fake` + Enter. A new baseline starts: countdown, then 15 lines `section N/15 good`, then `DONE` and `Live stress detection ON`. That takes about 65 s.
+4. Watch the lines for 20–30 s. Relaxed fake EEG: `p` around **0.3** and the 6 features near 0. A `p` above 0.5 now and then is normal, but there should be **no triggers**.
+5. Type `fake_stress on` + Enter. Within about 5 s, alpha goes negative and beta positive, and `p` rises above 0.5. After 3 in a row: `-> TRIGGER sent to the camera`, followed by Stage 5's `[TRIGGER] Received from EEG stress detector ...` and a saved event (`event_01_a.jpg` ... `d.jpg`). While it stays stressed, more triggers are sent; the camera accepts one every 10 s or so.
+6. Type `fake_stress off` + Enter. `p` falls back to about 0.3 within a few seconds.
+7. Type `s` + Enter for the counts. Then check the card (BROWSER mode, `w`): `session_NNN/events.csv` lists the events with `source = eeg` and the probability, and `stress_log.csv` has one row per baseline section and per second.
+
+The laptop simulation (`python -m analysis.check_firmware`, below) predicts for this test: relaxed p ≈ 0.30 with no triggers; stressed: almost every p above 0.5, first trigger about 6 s after `fake_stress on`.
+
+**With the amp boards:** type `fake off` (or press RESET) and the baseline restarts on the real pins. Sit still with eyes open for the baseline. Then blinking hard or clenching the jaw should give `Poor signal` lines. That shows the quality checks work.
+
+### What it saves (in each `session_NNN` folder)
+
+`events.csv` (as in Stage 5, plus 2 columns): `event, trigger_ms, source (button / serial / eeg), score (the EEG's probability; 1.00 for button/serial), file_a ... file_d`.
+
+`stress_log.csv`, one row per baseline section and per live prediction:
+
+| Column | Meaning |
+|---|---|
+| `ms` | `millis()` on the board: the same clock as `trigger_ms` in events.csv |
+| `type` | `baseline_section`, `baseline_medians` (the result: medians in the `rel_` columns), `prediction`, or `poor_signal` |
+| `quality`, `quality_text` | 0 / `good`, otherwise the flags: 1 clipping, 2 flat line, 4 too big (blink/movement), 8 strong 60 Hz, 16 lost samples |
+| `rel_Fp1_theta` ... `rel_Fp2_beta` | the 6 relative band powers |
+| `feat_Fp1_theta` ... `feat_Fp2_beta` | the 6 features, `log(relative / baseline median)` (predictions only) |
+| `probability` | the model's stress probability (predictions only) |
+| `in_a_row`, `trigger_sent` | high predictions in a row; `yes` if this row sent a trigger |
+| `signal` | `real`, `fake` or `fake_stressed` |
+
+### Checking the board's math on the laptop
+
+```
+cd python
+python -m analysis.check_firmware
+```
+
+- **Part A** (always runs): simulates the fake-signal test above in Python, with Stage 8's timing (countdown, baseline, one prediction per second, 3 in a row) and the exported model.
+- **Part B** (needs a C++ compiler; one-time `pip install ziglang`): compiles `tools/stage8_host_test/stage8_host_test.cpp`, which uses **the same C++ files as the ESP32**. It runs the selftest on the laptop, then runs the C++ detector on 3 minutes of fake EEG and recomputes every baseline section and prediction with Python from the same samples: features, probabilities, quality flags and triggers must match.
+
+Run it again after every retraining, then upload Stage 8 again and type `selftest`.
+
+### Settings (top of `eeg_stress.cpp`)
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `AMP_GAIN`, `DIVIDER_R_...` | 1990, 10k/20k | **Must match the amp boards** and Stage 7. The features don't depend on them, but the µV quality limits do. |
+| `COUNTDOWN_SECONDS`, `BASELINE_SECONDS` | 5, 60 | Countdown and baseline length (a multiple of 4 s) |
+| `TRIGGER_AFTER_PREDICTIONS` | 3 | High predictions in a row needed for a trigger |
+| `START_WITH_FAKE_SIGNAL` | false | true = start with the fake signal (bench tests) |
+| `PRINT_BASELINE_SECTIONS` | true | One line per 4-s baseline section |
+
+The filters, bands, quality limits, threshold and model are **not** set here. They come from `include/stress_model.h`, so change them in `python/analysis/settings.py`, run the analysis, and upload again. The camera settings (`TRIGGER_COOLDOWN_MS` and the rest) are at the top of `recording_mode.cpp`, as in Stage 5.
+
+---
+
 ## Troubleshooting
 
 | Problem | Fix |
@@ -1115,4 +1219,10 @@ After the first real recordings, check the rejection table. If most sections are
 | Analysis: `Data folder not found` | Check the name after `--data`. It is looked for in the current folder and in the project folder. |
 | Analysis: a session is skipped ("quick test", "eeg_source=simulated", "only N good baseline sections") | Quick tests and fake-EEG sessions are skipped on purpose (add `--include-quick` / `--include-fake` to use them). Too few good baseline sections: that session's electrodes were too noisy during the baseline, so check its rows in `sections.csv`. |
 | Analysis: almost every section rejected | Check `amp_gain` in that session's `meta.json`. A wrong gain makes all µV values wrong. Then look at the reason columns in `sections.csv`. |
+| Stage 8: typing `t` or `s` does nothing | Press **Enter** after the command. Stage 8 waits for the whole line. |
+| Stage 8: `selftest` says FAIL | Look at which line is off. If only the WARNING about the model version shows, run `python -m analysis.run ...` again (it writes the model and the test vector together) and upload. If the features differ, `stress_dsp.h` and `python/analysis/signal_processing.py` no longer do the same steps: run `python -m analysis.check_firmware` to find where. |
+| Stage 8: the baseline keeps failing (`FAILED: only N of 15 sections were good`) | The `REJECTED` lines say why. `clipping`/`flat line`: check the wiring and electrodes. `too big`: blinks or movement, so sit still. `strong 60 Hz`: poor electrode contact, unplug the charger. No amp boards connected? Type `fake` + Enter. |
+| Stage 8: only `Poor signal` lines | Same reasons as above. If it happens with clean signals, check `AMP_GAIN` in `eeg_stress.cpp`: a wrong gain makes the µV limits wrong. |
+| Stage 8: `p` is always high (or always low) with real EEG | The model was trained on the fake data. Retrain it on real recordings (`python -m analysis.run --data data`), upload again, then `rebaseline`. |
+| Stage 8: `WARNING: ... sample(s) lost` or `late ADC readings` | The EEG tasks fell behind. A few are harmless (the sections containing them are rejected). Many: usually the laptop is connected but not reading the output (a closed Serial Monitor with USB still plugged in), so keep the monitor open or unplug USB. Setting `PRINT_EVERY_PHOTO` to false in `recording_mode.cpp` also helps. |
 | Stage 6: a channel reads about 0 mV | See [Flat line](#what-a-good-and-a-bad-signal-look-like): check the wire from the amp output through the divider to A0/A1, the GND wire, and the amp board's power. |
