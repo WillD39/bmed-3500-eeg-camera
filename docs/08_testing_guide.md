@@ -1,0 +1,171 @@
+# 8. Testing guide
+
+Three levels, in this order:
+
+1. **Software checks** (no hardware, ~7 minutes): run them before every lab
+   session and after every change.
+2. **Wednesday hardware tests**: the short list for a lab session, in order.
+3. **Full testing**: everything, before collecting real data.
+
+The one-page version is the cheat sheet at the top of [docs/README.md](README.md).
+
+---
+
+## 1. Software checks (no hardware)
+
+From the project folder, virtual environment active:
+
+```
+python python\run_all_checks.py --firmware
+```
+
+It runs every Python check and builds all four firmware programs. **Good
+result:** one PASS line per check and `ALL 11 CHECKS PASSED`.
+
+| Check | What it proves |
+|---|---|
+| analysis self_check | the filters and Welch spectrum equal scipy's; the exported model files agree; the test vector recomputes exactly |
+| check_firmware | Stage 8's live logic, simulated with the board's fake signal: relaxed p ≈ 0.30 and no triggers; stressed → a trigger ~6 s later |
+| capture_self_check | Capture mode's numbers on a known sine (RMS 14.14 µV, peak 10 Hz, mobility 0.251 …) + the simulated board (noise floor ~0.5 µV, eyes closed +7 to +10 dB alpha) |
+| test_link_backend | arithmetic questions, fake EEG, recording, lost samples, board restart, stalled stream |
+| test_session_flow (+ `--abort`) | a whole study session with a robot participant, and one stopped with Esc |
+| test_capture_mode | Capture mode: 5 captures, the table, Compare, the saved files |
+| firmware: camera / eeg_test / stream / live_stress | every program still compiles |
+
+Options: `--no-gui` skips the three window tests, `--verbose` shows every
+output. Each check is also a normal script: see the list at the top of
+`python/run_all_checks.py`.
+
+**One-time extra:** `pip install ziglang` gives a C++ compiler, so
+`check_firmware` also compiles **Stage 8's real C++ code** on the laptop and
+compares every prediction with Python ("Part B"). Without it, Part B prints SKIP.
+
+---
+
+## 2. Wednesday hardware tests (in this order)
+
+Before leaving: software checks pass (above), the SD card is FAT32, and you
+have the amp boards, electrodes, gel/saline, the sponge, a jumper wire for
+shorting the inputs, and the laptop **charged** (it runs on battery when
+electrodes are on someone).
+
+### Step A: amp boards alone: `env:eeg_test`
+
+1. Pick `env:eeg_test`, Upload, Serial Monitor.
+2. Type `h`. **Good:** both pins about **1670 mV** (0 mV = no amp signal reaching
+   the pin; ~3100 = stuck at the top).
+3. Type `g`, then `f` (the board's own fake signal). **Good:** after 2 s, alpha
+   ~256 µV² (CH1) / ~64 µV² (CH2), peak **10.0 Hz**. Type `g` again for the real pins.
+4. **Short the amp inputs** (no person), type `n`, wait 10 s. **Write down** the
+   RMS noise at the electrodes (µV) for both channels. **Good:** a few µV or
+   less. Tens of µV means wiring, grounding or 60 Hz trouble.
+5. Optional: the live plot page (`tools\live_plot\start_live_plot.bat`, Chrome
+   or Edge, **Connect to XIAO**, **Clean EEG**).
+6. Optional, on a person (laptop on battery): `f`, eyes open 20 s / closed
+   20 s. **Good:** alpha goes up and the peak moves to 8–12 Hz with eyes closed.
+
+### Step B: streaming + the app: `env:stream`
+
+1. Pick `env:stream`, Upload. **Close the Serial Monitor.**
+2. `python\.venv\Scripts\activate`, then `python python\stress_task\stress_task.py`.
+3. **Capture mode, noise floor:** EEG source = the XIAO's COM port, tick
+   **Laptop is unplugged**, click **Capture mode (signal tests)**. With the
+   inputs **shorted** (or electrodes on a saline sponge), capture
+   `off-head shorted` × 3. **Good:** RMS a few µV or less, the three agree
+   within a few dB.
+4. **Capture mode, eyes open/closed** (on a person, laptop on battery):
+   `eyes open` / `eyes closed` × 3 each, alternating. **Good:** Compare with
+   reference `eyes open` shows eyes closed's **alpha dB clearly positive**;
+   with reference `off-head shorted`, every band well above 0 dB (~+10 dB or more).
+5. **Back to start screen.** Short **session**: ID `T01`, tick **Quick test**
+   (and **Fake EEG** if no electrodes), both safety items, **Start session**,
+   go through it. **Good:** `data\T01_<date>_<time>\` has `eeg.csv` with no jumps
+   in `sample_index`, and `meta.json` says `"completed": true`, `"dropped_samples": 0`.
+
+### Step C: live detection: `env:live_stress`
+
+1. Pick `env:live_stress`, SD card in, Upload, Serial Monitor.
+2. Wait for the `RECORDING` banner and the `EEG STRESS DETECTOR` block.
+3. Type `selftest` + Enter. **Good:** `[SELFTEST] PASS`, max feature difference
+   about 0.00000x, a few tens of ms per section.
+4. `fake` + Enter. **Good:** countdown, `section 1/15 good` … `15/15`, `DONE`,
+   then one `[EEG]` line per second with **p ≈ 0.3** and no TRIGGER.
+5. `fake_stress on` + Enter. **Good:** within ~5–10 s, p > 0.5, `3/3 high ->
+   TRIGGER sent to the camera`, `[TRIGGER] Received from EEG stress detector`,
+   `[EVENT 01] ACCEPTED`, 4 photos saved. Later triggers within 10 s say
+   `Ignored: cooldown active`.
+6. `fake_stress off` + Enter → p back to ~0.3. `s` + Enter → triggers sent, 0 lost samples.
+7. With the amp boards: `fake off` + Enter, sit still with eyes open during the
+   baseline. Blink hard or clench the jaw → `Poor signal` lines.
+   (Real stress predictions only mean something after retraining on real data.)
+8. Check the card (`w` + Enter for BROWSER mode, or a card reader):
+   `session_NNN/events.csv` has `source = eeg`; `stress_log.csv` has a row per second.
+
+### Step D (optional): camera alone: `env:camera`
+
+Pick `env:camera`, Upload, Serial Monitor. Wait 5 s, type `t` or press BOOT.
+**Good:** `[EVENT 01]`, four `[SD] Saved ... event_01_?.jpg`, `[CSV] Added to events.csv`.
+
+---
+
+## 3. Full testing
+
+Everything in section 2, plus:
+
+**env:eeg_test**
+- Fake signal: `s` moves the peak to 20.0 Hz and beta/alpha to several hundred;
+  `n` with the fake on gives ~21.8 / 11.7 mV RMS.
+- Noise test both ways: ADC only (AA battery into the divider) and whole chain
+  (amp inputs shorted). Compare to see which part adds the noise.
+- Live plot page: filter sliders change the colored line; the FFT shows 60 Hz
+  before and after the notch.
+- Sleep switch (if wired): closing it sleeps within 0.2 s; opening restarts.
+
+**env:stream + the app**
+- `Simulated (no board)`: a full Quick test runs with no hardware.
+- Pull the USB cable mid-session: the status line turns red; plug it back and
+  the stream resumes (`stream_restarted` / `stream_resumed` in events.csv).
+- Esc mid-session: `"completed": false`, all data kept.
+- One **full-length** session with Fake EEG on the board (about 12 min), twice
+  (IDs `T01`, `T02`), then `cd python` →
+  `python -m analysis.run --data data --include-fake --no-export`. The hard
+  blocks should come out clearly "higher stress". This tests Phases 1 + 2
+  end to end without electrodes.
+
+**env:live_stress / env:camera**
+- **No SD card:** remove it, RESET. Events print `NOT saved (no SD card) ... from
+  eeg`, nothing crashes; push a card in → `SD card found!` within 10 s, a new
+  session folder.
+- **BROWSER mode:** `a` + Enter → join WiFi `EEGCam` (password `eegcam123`) →
+  `http://192.168.4.1`: file list, photo view, download, delete one file,
+  **Camera settings** → **Take test photo** → **Save settings** → **Return to
+  recording mode**.
+- **BOOT button:** every press prints `B pressed` / `B released`; `b` while
+  holding BOOT says `LOW = pressed`.
+- **Power-up always records:** in BROWSER mode, press RESET → it comes back in
+  RECORDING mode with WiFi off.
+
+---
+
+## Open items
+
+Carried over from the November hand-off notes (`archive/notes/`):
+
+1. **Measure the real amp gain** before recording anyone. `AMP_GAIN` is 1990
+   (the design), but bench tests suggested the "Inst Amp Gain" pot was nearer
+   **380×**. Measure each board (function generator through a divider, **no
+   person connected**), put the value in `include/hardware_config.h`, and (if
+   the two boards differ) both values in `CHANNEL_AMP_GAINS`
+   (`python/stress_task/app_settings.py`). Re-upload. Sessions already recorded
+   with the wrong gain: fix `amp_gain` and `total_gain` in their `meta.json`.
+2. **Run Stage 8's C++ on the laptop once:** `pip install ziglang`, then
+   `python python\run_all_checks.py` (check_firmware Part B must PASS).
+3. **Retrain on real data:** the model in the repo is trained on fake
+   participants. After recording: `cd python`,
+   `python -m analysis.run --data data --testvector-data data_synthetic`,
+   then upload env:live_stress and `selftest`. Check the rejection table:
+   `PEAK_TO_PEAK_MAX_UV` (200) and `LINE_NOISE_MAX_UV` (20) are reasonable
+   guesses, not tuned values.
+4. **Counterbalance the condition order:** `CONDITION_ORDER = ("hard", "easy")`
+   for half the participants.
+5. **Merge the branches** when you're happy (`stress-pipeline`, then `reorg`).

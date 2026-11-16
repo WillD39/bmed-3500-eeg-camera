@@ -1,5 +1,5 @@
 # Python packages for the stress-task app (python/stress_task/) and the
-# analysis (python/analysis/). Install them into a virtual environment (see the README):
+# analysis (python/analysis/). Install them into a virtual environment (see docs/04_stress_app.md):
 #     pip install -r python/requirements.txt
 # tkinter (the window toolkit) comes with Python itself.
 pyserial>=3.5
