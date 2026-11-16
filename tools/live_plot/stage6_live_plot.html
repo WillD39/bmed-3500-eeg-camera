@@ -7,7 +7,7 @@
 <!--
   Stage 6 live plot + band-pass filter sliders.
   Talks to the XIAO over USB with the Web Serial API (Chrome or Edge only).
-  Start it with tools/start_live_plot.bat - Chrome only allows USB access from
+  Start it with tools/live_plot/start_live_plot.bat - Chrome only allows USB access from
   a web address (http://localhost), not from a file opened by double-click.
   Add ?demo to the address to try the page with made-up data, without a board.
   The board must run Stage 6 with PLOT_FOR_TELEPLOT = true.
@@ -564,8 +564,8 @@ async function connect() {
   } catch (e) {
     port = null;
     if (e.name === "SecurityError") {
-      showNotice("The browser blocked USB access for this page. Start it with <b>tools/start_live_plot.bat</b> " +
-                 "so the address starts with <code>http://localhost</code> (see the README).");
+      showNotice("The browser blocked USB access for this page. Start it with <b>tools/live_plot/start_live_plot.bat</b> " +
+                 "so the address starts with <code>http://localhost</code> (see docs/03_firmware.md).");
     } else if (e.name !== "NotFoundError") {
       showNotice("Could not choose a port: " + e.message);
     } else if (!$("allPorts").checked) {
@@ -984,7 +984,7 @@ else if (!("serial" in navigator)) {
   showNotice("This browser can't talk to USB serial ports. Open the page in <b>Google Chrome</b> or <b>Microsoft Edge</b>.");
 } else if (location.protocol === "file:") {
   showNotice("Opened as a file. Chrome may block USB access from files: if Connect doesn't work, start the page " +
-             "with <b>tools/start_live_plot.bat</b> instead (see the README).");
+             "with <b>tools/live_plot/start_live_plot.bat</b> instead (see docs/03_firmware.md).");
 }
 requestAnimationFrame(frame);
 </script>

@@ -31,7 +31,7 @@
 //     "b 0.5 40 4 60" = band-pass 0.5 - 40 Hz, order 4, plus a 60 Hz notch
 //     (order 0 = band-pass off; no 4th number or 0 = notch off). Plot mode
 //     then sends the filtered signal too. The slider page
-//     tools/stage6_live_plot.html sends this command for you (see the README).
+//     tools/live_plot/stage6_live_plot.html sends this command for you (see docs/03_firmware.md).
 //
 // How the pieces talk to each other:
 //
