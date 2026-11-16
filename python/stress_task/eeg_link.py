@@ -46,20 +46,19 @@ SIM_MODES = {
 EXPECTED_FIRMWARE = "stage7_eeg_stream"
 
 BAUD_RATE = 115200          # (the XIAO's USB port ignores it, but pyserial needs a number)
-STALL_SECONDS = 2.0         # no data for this long while recording = "stream_stalled"
-FLUSH_EVERY_SECONDS = 0.5   # how often eeg.csv is pushed to the disk
-RECENT_SECONDS = 10         # how much signal is kept in memory for the live plot
 
-# ---- Signal-quality checks (mV at the ADC pin) ----
-QUALITY_SECONDS = 2.0       # the checks look at the last 2 s of each channel
-CLIP_LOW_MV = 100.0         # a reading below this = stuck at the bottom of the ADC range
-CLIP_HIGH_MV = 3000.0       # a reading above this = at the top of the ADC range
-FLAT_RMS_MV = 1.0           # less signal than this (RMS) = flat line, nothing connected / amp dead
-LARGE_RMS_MV = 300.0        # more than this (RMS) = very large: movement, loose electrode, artifacts
-LARGE_PEAK_TO_PEAK_MV = 2000.0
-HUM_SHARE = 0.5             # 60 Hz is "strong" if it is more than half of the signal's power...
-HUM_MIN_MV = 5.0            # ...and bigger than this (so tiny hum on a quiet signal isn't flagged)
-LINE_FREQ_HZ = 60.0         # mains frequency (50 in Europe)
+# The timing and the signal-quality limits are app settings, in app_settings.py:
+#   STALL_SECONDS          no data for this long while recording = "stream_stalled"
+#   FLUSH_EVERY_SECONDS    how often eeg.csv is pushed to the disk
+#   RECENT_SECONDS         how much signal is kept in memory for the live plot
+#   QUALITY_SECONDS, CLIP_LOW_MV, CLIP_HIGH_MV, FLAT_RMS_MV, LARGE_RMS_MV,
+#   LARGE_PEAK_TO_PEAK_MV, HUM_SHARE, HUM_MIN_MV, LINE_FREQ_HZ
+#                          the signal-quality checks (mV at the ADC pin), see check_quality()
+from app_settings import (  # noqa: E402
+    STALL_SECONDS, FLUSH_EVERY_SECONDS, RECENT_SECONDS,
+    QUALITY_SECONDS, CLIP_LOW_MV, CLIP_HIGH_MV, FLAT_RMS_MV, LARGE_RMS_MV, LARGE_PEAK_TO_PEAK_MV,
+    HUM_SHARE, HUM_MIN_MV, LINE_FREQ_HZ,
+)
 
 
 # =============================================================================

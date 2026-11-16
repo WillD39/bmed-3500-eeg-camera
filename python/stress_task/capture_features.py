@@ -18,8 +18,10 @@ For each channel of a capture (ADC millivolts, e.g. 10 s = 2500 samples):
      bin between 1 and 40 Hz).
   5. TIME DOMAIN, on the filtered signal: the features in TIME_DOMAIN_FEATURES.
 
-To add, remove or change a feature, edit BANDS or TIME_DOMAIN_FEATURES below:
-everything else (the table, captures.csv, the chart) follows those lists.
+To change the bands or the warm-up, edit CAPTURE_BANDS / CAPTURE_FILTER_WARMUP_S
+in app_settings.py. To add, remove or change a time-domain feature, edit
+TIME_DOMAIN_FEATURES below. Everything else (the table, captures.csv, the
+chart) follows those lists.
 """
 
 from __future__ import annotations
@@ -39,20 +41,20 @@ if str(_PYTHON_FOLDER) not in sys.path:
 from analysis import settings as AS  # noqa: E402
 from analysis.signal_processing import FILTER_SOS, apply_filter, band_bins, line_noise_uv  # noqa: E402
 
+# ...and app_settings.py, which is in this folder
+_THIS_FOLDER = Path(__file__).resolve().parent
+if str(_THIS_FOLDER) not in sys.path:
+    sys.path.insert(0, str(_THIS_FOLDER))
+from app_settings import CAPTURE_BANDS, CAPTURE_FILTER_WARMUP_S  # noqa: E402
+
 SAMPLE_RATE_HZ = AS.SAMPLE_RATE_HZ  # 250: the filter coefficients are made for this rate
-FILTER_WARMUP_S = 1.0               # recorded before each capture, filtered, then left out of the numbers
+FILTER_WARMUP_S = CAPTURE_FILTER_WARMUP_S  # recorded before each capture, filtered, then left out of the numbers
 
 # =============================================================================
-#                         FREQUENCY BANDS (change here)
+#            FREQUENCY BANDS (set in app_settings.py: CAPTURE_BANDS)
 # =============================================================================
 # Low edge included, high edge excluded (8.0 Hz counts as alpha), like python/analysis.
-BANDS = {
-    "delta": (1.0, 4.0),
-    "theta": (4.0, 8.0),
-    "alpha": (8.0, 13.0),
-    "beta": (13.0, 30.0),
-    "gamma": (30.0, 40.0),
-}
+BANDS = CAPTURE_BANDS       # delta 1-4, theta 4-8, alpha 8-13, beta 13-30, gamma 30-40 Hz
 TOTAL_BAND = AS.TOTAL_BAND  # (1, 40) Hz: "total power", and where the peak frequency is looked for
 
 

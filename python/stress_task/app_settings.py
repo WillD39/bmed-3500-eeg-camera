@@ -1,0 +1,123 @@
+"""
+app_settings.py - EVERY setting of the stress-study app, in one place.
+
+Change the study, the signal checks, Capture mode or the gains HERE; the
+other files only use these names:
+    stress_task.py       the study screens (durations, task, debrief, folders)
+    eeg_link.py          the board link (signal-check limits, timing)
+    capture_mode.py /
+    capture_features.py  Capture mode (labels, duration, bands, warm-up)
+
+docs/07_settings_guide.md lists every setting with its safe range and what
+breaks if it is wrong. Keep that file up to date when you change one.
+
+Not here on purpose:
+  * the analysis and model settings: python/analysis/settings.py
+  * the board's hardware numbers (pins, sample rate, gain): include/hardware_config.h
+  * the SIMULATED board's fake signal sizes: the FakeEeg class in eeg_link.py
+    (test data, not a study setting)
+  * screen colors and fonts: the top of each screen file
+"""
+
+from pathlib import Path
+
+PROJECT_FOLDER = Path(__file__).resolve().parents[2]  # the BMED3500_Project folder
+
+# =============================================================================
+#                     THE STUDY SESSION (stress_task.py)
+# =============================================================================
+
+# ---- Durations, in seconds ----
+BASELINE_S = 60             # eyes open, fixation cross
+PRACTICE_S = 5 * 60         # practice arithmetic (measures the average response time)
+BLOCKS_PER_CONDITION = 5    # blocks in the easy condition, and again in the hard one
+TASK_BLOCK_S = 30           # arithmetic in each block
+REST_S = 20                 # rest after each block (after the stress rating)
+
+# ---- Quick test (tick "Quick test" on the start screen: whole flow in ~3 minutes) ----
+QUICK_BASELINE_S = 10
+QUICK_PRACTICE_S = 30
+QUICK_BLOCKS_PER_CONDITION = 2
+QUICK_TASK_BLOCK_S = 10
+QUICK_REST_S = 5
+
+# ---- The task ----
+CONDITION_ORDER = ("easy", "hard")  # to counterbalance, use ("hard", "easy") for half the participants
+EASY_TIME_LIMIT_FACTOR = 3.0        # easy: time limit per question = 3 x average practice time
+HARD_TIME_LIMIT_FACTOR = 0.9        # hard: 0.9 x average practice time
+HARD_MIN_TIME_LIMIT_S = 1.0         # never less than this, even for a very fast participant
+PRACTICE_TIME_LIMIT_S = 10.0        # practice: questions time out after this (not counted in the average)
+DEFAULT_RT_S = 3.0                  # used if practice gave no usable response times
+FEEDBACK_S = 0.7                    # how long feedback stays on screen before the next question
+DIFFICULTY = {"practice": 2, "easy": 2, "hard": 2}  # question level per phase (1, 2 or 3, see arithmetic.py)
+
+# The hard condition's performance bar shows a fake "average" that is always
+# above the participant: at least FAKE_AVERAGE_MIN_PCT, and at least
+# FAKE_AVERAGE_MARGIN_PCT points above the participant's own score.
+FAKE_AVERAGE_MIN_PCT = 75
+FAKE_AVERAGE_MARGIN_PCT = 15
+
+# ---- Screen ----
+PLOT_SECONDS = 5                # signal check: how much of each channel is shown
+SHOW_OPERATOR_STATUS = True     # small grey EEG status line at the bottom of every screen
+DEBRIEF_TEXT = ("Thank you for taking part. Please note: the \"average\" score shown during the "
+                "timed blocks was not real, and the time limits and messages were designed to be "
+                "stressful. Your actual performance is not being judged. The researcher will "
+                "answer any questions you have.")
+
+# Where the sessions are saved: <project folder>/data (git-ignored, never commit it!)
+DATA_FOLDER = PROJECT_FOLDER / "data"
+
+# =============================================================================
+#                                   GAINS
+# =============================================================================
+# ---- Amp gain of each channel (electrodes -> amp output, before the voltage divider) ----
+# None = use the gain the board reports (AMP_GAIN in include/hardware_config.h,
+# sent by Stage 7). If you measured your two amp boards, put their gains here,
+# e.g. (382.0, 377.0): Capture mode then shows µV at the electrodes with each
+# channel's own gain, and sessions save these numbers in meta.json
+# ("channel_amp_gains"). (The analysis and Stage 8 use the board's single gain.)
+CHANNEL_AMP_GAINS = (None, None)
+
+# =============================================================================
+#                   SIGNAL CHECKS + BOARD LINK (eeg_link.py)
+# =============================================================================
+STALL_SECONDS = 2.0         # no data for this long while recording = "stream_stalled"
+FLUSH_EVERY_SECONDS = 0.5   # how often eeg.csv is pushed to the disk
+RECENT_SECONDS = 10         # how much signal is kept in memory for the live plot
+
+# ---- Signal-quality checks on the signal-check screen (mV at the ADC pin) ----
+QUALITY_SECONDS = 2.0       # the checks look at the last 2 s of each channel
+CLIP_LOW_MV = 100.0         # a reading below this = stuck at the bottom of the ADC range
+CLIP_HIGH_MV = 3000.0       # a reading above this = at the top of the ADC range
+FLAT_RMS_MV = 1.0           # less signal than this (RMS) = flat line, nothing connected / amp dead
+LARGE_RMS_MV = 300.0        # more than this (RMS) = very large: movement, loose electrode, artifacts
+LARGE_PEAK_TO_PEAK_MV = 2000.0
+HUM_SHARE = 0.5             # 60 Hz is "strong" if it is more than half of the signal's power...
+HUM_MIN_MV = 5.0            # ...and bigger than this (so tiny hum on a quiet signal isn't flagged)
+LINE_FREQ_HZ = 60.0         # mains frequency (50 in Europe)
+
+# =============================================================================
+#              CAPTURE MODE (capture_mode.py, capture_features.py)
+# =============================================================================
+CAPTURE_DEFAULT_SECONDS = 10
+CAPTURE_LABELS = ("off-head shorted", "saline sponge", "eyes open", "eyes closed", "blink", "jaw clench")
+CAPTURE_FOLDER = PROJECT_FOLDER / "data_captures"  # git-ignored
+
+# Frequency bands for Capture mode. Low edge included, high edge excluded
+# (8.0 Hz counts as alpha), like python/analysis. (The stress MODEL's bands are
+# in python/analysis/settings.py; Capture mode's "total" 1 - 40 Hz is there too.)
+CAPTURE_BANDS = {
+    "delta": (1.0, 4.0),
+    "theta": (4.0, 8.0),
+    "alpha": (8.0, 13.0),
+    "beta": (13.0, 30.0),
+    "gamma": (30.0, 40.0),
+}
+
+# Recorded before each capture, filtered, then left out of the numbers: the
+# 1 Hz high-pass needs about a second to settle after a signal starts.
+CAPTURE_FILTER_WARMUP_S = 1.0
+
+# (The time-domain features - RMS, peak-to-peak, ... - are a list of functions,
+#  so they are in capture_features.py: TIME_DOMAIN_FEATURES.)

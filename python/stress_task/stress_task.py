@@ -1,9 +1,9 @@
 """
 stress_task.py - the stress vs. no-stress EEG study (DATA COLLECTION).
 
-Runs the experiment on the laptop and records the EEG from the XIAO (Stage 7)
-at the same time. Start it from the project folder, with the virtual
-environment active (see the README):
+Runs the experiment on the laptop and records the EEG from the XIAO (Stage 7,
+env:stream) at the same time. Start it from the project folder, with the
+virtual environment active (see docs/04_stress_app.md):
 
     python python/stress_task/stress_task.py
 
@@ -53,61 +53,19 @@ from live_plot import LivePlot
 APP_VERSION = "1.0.0"
 
 # =============================================================================
-#                     SETTINGS (change the study here)
+#                     SETTINGS: all in app_settings.py
 # =============================================================================
-
-# ---- Durations, in seconds ----
-BASELINE_S = 60             # eyes open, fixation cross
-PRACTICE_S = 5 * 60         # practice arithmetic (measures the average response time)
-BLOCKS_PER_CONDITION = 5    # blocks in the easy condition, and again in the hard one
-TASK_BLOCK_S = 30           # arithmetic in each block
-REST_S = 20                 # rest after each block (after the stress rating)
-
-# ---- Quick test (tick "Quick test" on the start screen: whole flow in ~3 minutes) ----
-QUICK_BASELINE_S = 10
-QUICK_PRACTICE_S = 30
-QUICK_BLOCKS_PER_CONDITION = 2
-QUICK_TASK_BLOCK_S = 10
-QUICK_REST_S = 5
-
-# ---- The task ----
-CONDITION_ORDER = ("easy", "hard")  # to counterbalance, use ("hard", "easy") for half the participants
-EASY_TIME_LIMIT_FACTOR = 3.0        # easy: time limit per question = 3 x average practice time
-HARD_TIME_LIMIT_FACTOR = 0.9        # hard: 0.9 x average practice time
-HARD_MIN_TIME_LIMIT_S = 1.0         # never less than this, even for a very fast participant
-PRACTICE_TIME_LIMIT_S = 10.0        # practice: questions time out after this (not counted in the average)
-DEFAULT_RT_S = 3.0                  # used if practice gave no usable response times
-FEEDBACK_S = 0.7                    # how long feedback stays on screen before the next question
-DIFFICULTY = {"practice": 2, "easy": 2, "hard": 2}  # question level per phase (1, 2 or 3, see arithmetic.py)
-
-# The hard condition's performance bar shows a fake "average" that is always
-# above the participant: at least FAKE_AVERAGE_MIN_PCT, and at least
-# FAKE_AVERAGE_MARGIN_PCT points above the participant's own score.
-FAKE_AVERAGE_MIN_PCT = 75
-FAKE_AVERAGE_MARGIN_PCT = 15
-
-# ---- Screen ----
-PLOT_SECONDS = 5                # signal check: how much of each channel is shown
-SHOW_OPERATOR_STATUS = True     # small grey EEG status line at the bottom of every screen
-DEBRIEF_TEXT = ("Thank you for taking part. Please note: the \"average\" score shown during the "
-                "timed blocks was not real, and the time limits and messages were designed to be "
-                "stressful. Your actual performance is not being judged. The researcher will "
-                "answer any questions you have.")
-
-# Where the sessions are saved: <project folder>/data (git-ignored, never commit it!)
-DATA_FOLDER = Path(__file__).resolve().parents[2] / "data"
-
-# ---- Amp gain of each channel (electrodes -> amp output, before the voltage divider) ----
-# None = use the gain the board reports (AMP_GAIN in Stage 7). If you measured
-# your two amp boards, put their gains here, e.g. (382.0, 377.0): Capture mode
-# then shows µV at the electrodes with each channel's own gain, and sessions
-# save these numbers in meta.json ("channel_amp_gains").
-CHANNEL_AMP_GAINS = (None, None)
-
-# ---- Capture mode (signal validation, see capture_mode.py) ----
-CAPTURE_DEFAULT_SECONDS = 10
-CAPTURE_LABELS = ("off-head shorted", "saline sponge", "eyes open", "eyes closed", "blink", "jaw clench")
-CAPTURE_FOLDER = Path(__file__).resolve().parents[2] / "data_captures"  # git-ignored
+# Durations, the task, the debrief text, folders, gains and Capture mode are
+# set in app_settings.py (one place for every app setting). They are imported
+# here by name, so the rest of this file uses them as before.
+from app_settings import (  # noqa: E402
+    BASELINE_S, PRACTICE_S, BLOCKS_PER_CONDITION, TASK_BLOCK_S, REST_S,
+    QUICK_BASELINE_S, QUICK_PRACTICE_S, QUICK_BLOCKS_PER_CONDITION, QUICK_TASK_BLOCK_S, QUICK_REST_S,
+    CONDITION_ORDER, EASY_TIME_LIMIT_FACTOR, HARD_TIME_LIMIT_FACTOR, HARD_MIN_TIME_LIMIT_S,
+    PRACTICE_TIME_LIMIT_S, DEFAULT_RT_S, FEEDBACK_S, DIFFICULTY, FAKE_AVERAGE_MIN_PCT, FAKE_AVERAGE_MARGIN_PCT,
+    PLOT_SECONDS, SHOW_OPERATOR_STATUS, DEBRIEF_TEXT, DATA_FOLDER,
+    CHANNEL_AMP_GAINS, CAPTURE_DEFAULT_SECONDS, CAPTURE_LABELS, CAPTURE_FOLDER,
+)
 
 # ---- Colors and fonts ----
 BG = "#f4f5f7"

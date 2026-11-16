@@ -103,3 +103,13 @@ LABEL_RULES = ("condition", "rating")  # default: condition (easy = 0, hard = 1)
 DECISION_THRESHOLD = 0.5  # probability at or above this = "higher stress"
 LOGISTIC_C = 1.0          # regularization strength (scikit-learn default; smaller = simpler model)
 CLASS_WEIGHT = "balanced"  # count both classes equally even if one has more sections
+
+# -----------------------------------------------------------------------------
+# Step 11: the test vector for Stage 8's "selftest" command
+# -----------------------------------------------------------------------------
+# How close the ESP32 must get to Python's numbers for "selftest" to PASS.
+# (The board does the spectrum in float, Python in double: differences are ~1e-6.)
+# They are written into include/stress_model_testvector.h when the model is exported.
+SELFTEST_FEATURE_TOLERANCE = 1e-3
+SELFTEST_PROBABILITY_TOLERANCE = 1e-3
+SELFTEST_FILTERED_TOLERANCE_UV = 1e-3

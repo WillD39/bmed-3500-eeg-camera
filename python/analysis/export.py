@@ -22,11 +22,11 @@ from .signal_processing import (BAND_BINS, FILTER_SOS, QUALITY_CLIPPING, QUALITY
                                 QUALITY_LINE_NOISE, QUALITY_TOO_BIG, TOTAL_BINS, predict_probability,
                                 process_section, normalize)
 
-# How close the ESP32 must get to Python's numbers for "selftest" to PASS.
-# (The board does the spectrum in float, Python in double: differences are ~1e-6.)
-FEATURE_TOLERANCE = 1e-3
-PROBABILITY_TOLERANCE = 1e-3
-FILTERED_TOLERANCE_UV = 1e-3
+# How close the ESP32 must get to Python's numbers for "selftest" to PASS:
+# FEATURE_TOLERANCE, PROBABILITY_TOLERANCE, FILTERED_TOLERANCE_UV (in settings.py).
+FEATURE_TOLERANCE = S.SELFTEST_FEATURE_TOLERANCE
+PROBABILITY_TOLERANCE = S.SELFTEST_PROBABILITY_TOLERANCE
+FILTERED_TOLERANCE_UV = S.SELFTEST_FILTERED_TOLERANCE_UV
 CHECK_INDICES = [0, 1, 2, 10, 100, 499, 500, 999]  # filtered samples written to the test vector
 
 

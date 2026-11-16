@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -41,13 +42,26 @@ from .signal_processing import _butterworth_qs, _cookbook_biquad, normalize, pre
 
 HOST_TEST = S.REPO_ROOT / "tools" / "stage8_host_test" / "stage8_host_test.cpp"
 STAGE8 = S.REPO_ROOT / "src" / "stage8_live_stress"
+HARDWARE_CONFIG = S.REPO_ROOT / "include" / "hardware_config.h"
 FS = S.SAMPLE_RATE_HZ
 
-# The same settings as Stage 8 (eeg_stress.cpp)
-COUNTDOWN_S = 5
-BASELINE_SECTIONS = 15
-TRIGGER_AFTER = 3
-UV_PER_MV_BOARD = 1000.0 / (1990.0 * 20000.0 / 30000.0)
+
+def firmware_constant(path: Path, name: str) -> float:
+    """Reads 'const <type> NAME = <number>;' from a firmware file, so this check
+    always uses the board's own settings (no copies here to keep in sync)."""
+    match = re.search(r"\bconst\s+(?:unsigned\s+)?\w+\s+" + name + r"\s*=\s*([0-9.]+)", path.read_text(encoding="utf-8"))
+    if not match:
+        raise SystemExit(f"Could not find {name} in {path}")
+    return float(match.group(1))
+
+
+# The same settings as Stage 8: read from eeg_stress.cpp and include/hardware_config.h
+COUNTDOWN_S = int(firmware_constant(STAGE8 / "eeg_stress.cpp", "COUNTDOWN_SECONDS"))
+BASELINE_SECTIONS = int(firmware_constant(STAGE8 / "eeg_stress.cpp", "BASELINE_SECONDS")) // S.SECTION_SECONDS
+TRIGGER_AFTER = int(firmware_constant(STAGE8 / "eeg_stress.cpp", "TRIGGER_AFTER_PREDICTIONS"))
+_R_TOP = firmware_constant(HARDWARE_CONFIG, "DIVIDER_R_TOP_OHMS")
+_R_BOTTOM = firmware_constant(HARDWARE_CONFIG, "DIVIDER_R_BOTTOM_OHMS")
+UV_PER_MV_BOARD = 1000.0 / (firmware_constant(HARDWARE_CONFIG, "AMP_GAIN") * _R_BOTTOM / (_R_TOP + _R_BOTTOM))
 
 results = []
 
