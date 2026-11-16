@@ -39,7 +39,7 @@
 #include <esp_random.h>       // esp_random(): random numbers for the fake signal
 #include <freertos/queue.h>
 
-#include "../stage6_eeg_test/bandpass_filter.h"  // the anti-aliasing low-pass (same as Stage 6/7)
+#include "bandpass_filter.h"  // the anti-aliasing low-pass (include/, same as Stage 6/7)
 #include "fake_eeg.h"
 #include "stress_detector.h"
 #include "stress_selftest.h"
@@ -49,23 +49,18 @@
 #endif
 
 // ============================== SETTINGS =====================================
-// ---- Pins (same as Stage 6/7) ----
-const uint8_t EEG_CH1_PIN = A0;  // Fp1 = A0 = D0 = GPIO 1
-const uint8_t EEG_CH2_PIN = A1;  // Fp2 = A1 = D1 = GPIO 2
-
-// ---- Sampling (same as Stage 7, so the live data matches the recordings) ----
-const int OVERSAMPLE_FACTOR = 8;          // the ADC runs 8x faster: 2000 readings/s per channel
-const float ANTI_ALIAS_CUTOFF_HZ = 80.0;  // low-pass before keeping every 8th value
-const int ANTI_ALIAS_ORDER = 8;
-
-// ---- Voltage divider + gain (MUST match Stage 7 and the real amp boards) ----
-// The features don't depend on the gain, but the "poor signal" limits are in
-// µV, so a wrong gain makes the quality checks wrong.
-const float DIVIDER_R_TOP_OHMS    = 10000.0;  // amp output -> ADC pin
-const float DIVIDER_R_BOTTOM_OHMS = 20000.0;  // ADC pin -> GND
-const float DIVIDER_RATIO = DIVIDER_R_BOTTOM_OHMS / (DIVIDER_R_TOP_OHMS + DIVIDER_R_BOTTOM_OHMS);  // 0.667
-const float AMP_GAIN = 1990.0;                // gain of one amp board ("Inst Amp Gain" pot!)
-const float TOTAL_GAIN = AMP_GAIN * DIVIDER_RATIO;  // electrodes -> ADC pin
+// ---- Pins, sampling, divider + gain: in include/hardware_config.h ----
+// They are the same as Stage 6/7 (one shared file), so the live data matches
+// the recordings:
+//   EEG_CH1_PIN = A0 (Fp1 = D0 = GPIO 1), EEG_CH2_PIN = A1 (Fp2 = D1 = GPIO 2)
+//   OVERSAMPLE_FACTOR = 8        the ADC runs 8x faster: 2000 readings/s per channel
+//   ANTI_ALIAS_CUTOFF_HZ = 80    low-pass before keeping every 8th value (ANTI_ALIAS_ORDER = 8)
+//   DIVIDER_R_TOP_OHMS = 10k (amp output -> ADC pin), DIVIDER_R_BOTTOM_OHMS = 20k (ADC pin -> GND)
+//   AMP_GAIN = 1990              gain of one amp board ("Inst Amp Gain" pot!)
+//   TOTAL_GAIN = AMP_GAIN x DIVIDER_RATIO   electrodes -> ADC pin
+// The gain MUST match the real amp boards: the features don't depend on it,
+// but the "poor signal" limits are in µV, so a wrong gain makes the quality
+// checks wrong.
 
 // ---- Stress detection ----
 const int COUNTDOWN_SECONDS = 5;          // "Sit still, eyes open" before the baseline
@@ -82,11 +77,11 @@ const int EEG_TASK_PRIORITY = 3;          // above loop() (1) and the button tas
 
 // ============================ DERIVED NUMBERS ================================
 namespace M = stress_model;
-const int SAMPLE_RATE_HZ = M::SAMPLE_RATE_HZ;                        // 250
-const int ADC_SAMPLE_RATE_HZ = SAMPLE_RATE_HZ * OVERSAMPLE_FACTOR;   // 2000
+// SAMPLE_RATE_HZ (250), ADC_SAMPLE_RATE_HZ (2000) and CHANNEL_PINS {A0, A1} come
+// from include/hardware_config.h. The model must have been trained at the same rate:
+static_assert(SAMPLE_RATE_HZ == M::SAMPLE_RATE_HZ, "stress_model.h was made for a different sample rate");
 const double UV_PER_MV = 1000.0 / TOTAL_GAIN;                        // ADC mV -> µV at the electrodes
 const int SECTION_SECONDS = M::SECTION_SAMPLES / M::SAMPLE_RATE_HZ;  // 4
-const uint8_t CHANNEL_PINS[2] = {EEG_CH1_PIN, EEG_CH2_PIN};
 
 static_assert(M::NUM_CHANNELS == 2, "Stage 8 reads two channels");
 static_assert(M::NUM_FEATURES == 6, "the stress log has 6 feature columns");

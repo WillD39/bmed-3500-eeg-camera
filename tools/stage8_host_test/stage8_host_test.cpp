@@ -26,10 +26,10 @@
 #include "stress_detector.h"
 #include "stress_selftest.h"
 
-// The same gain numbers as eeg_stress.cpp (computed the same way, in float)
-const float DIVIDER_RATIO = 20000.0f / (10000.0f + 20000.0f);
-const float AMP_GAIN = 1990.0f;
-const float TOTAL_GAIN = AMP_GAIN * DIVIDER_RATIO;
+// The same gain numbers as the board: DIVIDER_RATIO, AMP_GAIN and TOTAL_GAIN
+// come from include/hardware_config.h (the one place they are set), and
+// UV_PER_MV is computed exactly like eeg_stress.cpp does (in float, then double).
+#include "hardware_config.h"
 const double UV_PER_MV = 1000.0 / TOTAL_GAIN;
 
 static std::mt19937 generator(12345);

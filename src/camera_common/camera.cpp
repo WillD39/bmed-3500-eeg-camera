@@ -1,5 +1,6 @@
 // =============================================================================
-// STAGE 5 - CAMERA: start-up, settings, and /camera_settings.json
+// CAMERA: start-up, settings, and /camera_settings.json
+// (shared by Stage 5 = env:camera and Stage 8 = env:live_stress)
 //
 // Both modes use this file:
 //   RECORDING mode loads /camera_settings.json from the SD card (or uses the
@@ -16,7 +17,7 @@
 //   }
 // =============================================================================
 
-#include "stage5.h"
+#include "camera_app.h"
 #include <FS.h>
 #include <SD.h>
 #include <ArduinoJson.h>  // reads and writes JSON (downloaded by PlatformIO, see lib_deps in platformio.ini)

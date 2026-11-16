@@ -1,5 +1,6 @@
 // =============================================================================
-// STAGE 8 - BROWSER MODE (copied unchanged from Stage 5; no EEG in this mode)
+// BROWSER MODE (shared by Stage 5 = env:camera and Stage 8 = env:live_stress;
+// no EEG in this mode)
 // = Stage 4 (WiFi file browser for the SD card) + a "Camera settings" page.
 //
 // In this mode:
@@ -32,7 +33,7 @@
 //                            b = BOOT button state (BOOT presses are printed, but do nothing here)
 // =============================================================================
 
-#include "stage8.h"
+#include "camera_app.h"
 #include <FS.h>
 #include <SD.h>
 #include <WiFi.h>       // connects the ESP32 to a WiFi network
@@ -1283,7 +1284,7 @@ void handleBrowserSerialInput() {
 
 // =============================================================================
 //                         SETUP + LOOP FOR THIS MODE
-//              (called by setup() and loop() in stage8_main.cpp)
+//        (called by setup() and loop() in stage5_main.cpp / stage8_main.cpp)
 // =============================================================================
 void setupBrowserMode() {
   Serial.println();

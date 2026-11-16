@@ -34,8 +34,9 @@
 // background noise + an alpha rhythm (8.5 - 11.5 Hz) + some beta (15 - 25 Hz).
 // "fake_stress on" halves the alpha and doubles the beta.
 //
-// To build this stage, platformio.ini must contain:
-//     build_src_filter = +<stage7_eeg_stream/>
+// To build and upload this stage, pick its environment in the PlatformIO bar
+// at the bottom of VS Code (or: pio run -e stream -t upload). In platformio.ini:
+//     [env:stream]   build_src_filter = +<stage7_eeg_stream/>
 // =============================================================================
 
 #include <Arduino.h>
@@ -43,41 +44,37 @@
 #include <esp_random.h>       // esp_random(): random numbers for the fake signal
 #include <freertos/queue.h>   // FreeRTOS queues (sampling task -> loop)
 
-// The Butterworth filter class from Stage 6 (used here for the anti-aliasing
-// low-pass and to shape the fake EEG). It is included from the Stage 6 folder
-// instead of copied, so both stages always use the same code.
-#include "../stage6_eeg_test/bandpass_filter.h"
+// The Butterworth filter class (used here for the anti-aliasing low-pass and
+// to shape the fake EEG). It lives in include/ and is shared with Stages 6
+// and 8 instead of copied, so all stages always use the same code.
+#include "bandpass_filter.h"
+
+// Pins, sample rate, oversampling, divider, gain: the same in every program,
+// so they are in include/hardware_config.h (change the hardware there, once).
+#include "hardware_config.h"
 
 #if ESP_ARDUINO_VERSION_MAJOR < 3
 #error "Stage 7 needs ESP32 Arduino core 3.x or newer (the hardware timer functions changed in 3.0)."
 #endif
 
 // ============================== SETTINGS =====================================
-// These match Stage 6. If you change the hardware, change both stages.
+// The hardware numbers (same as Stage 6 and 8) are in include/hardware_config.h:
+//   EEG_CH1_PIN = A0 (channel 1 = D0 = GPIO 1), EEG_CH2_PIN = A1 (channel 2 = D1 = GPIO 2)
+//   SAMPLE_RATE_HZ = 250        samples per second per channel that are streamed
+//   OVERSAMPLE_FACTOR = 8       the ADC runs 8x faster: 2000 readings/s per channel
+//   ANTI_ALIAS_CUTOFF_HZ = 80   low-pass before keeping every 8th value (order ANTI_ALIAS_ORDER = 8)
+//   ADC_READS_PER_SAMPLE = 1
+//   DIVIDER_R_TOP_OHMS = 10k (amp output -> ADC pin), DIVIDER_R_BOTTOM_OHMS = 20k (ADC pin -> GND)
+//   DIVIDER_RATIO = 0.667, AMP_GAIN = 1990 (gain of one amp board: "Inst Amp Gain" pot!)
+//   TOTAL_GAIN = AMP_GAIN x DIVIDER_RATIO   electrodes -> ADC pin
+//   ADC_MAX_MV = 3100           top of the ADC range (ADC_11db on the ESP32-S3)
 
 const char *FIRMWARE_NAME    = "stage7_eeg_stream";
 const char *FIRMWARE_VERSION = "1.0.0";
 
-// ---- Pins and electrode names ----
-const uint8_t EEG_CH1_PIN = A0;  // channel 1 = A0 = D0 = GPIO 1
-const uint8_t EEG_CH2_PIN = A1;  // channel 2 = A1 = D1 = GPIO 2
-const char *CH1_ELECTRODE = "Fp1";
-const char *CH2_ELECTRODE = "Fp2";
-
-// ---- Sampling (same as Stage 6) ----
-const int SAMPLE_RATE_HZ = 250;           // samples per second per channel that are streamed
-const int OVERSAMPLE_FACTOR = 8;          // the ADC runs 8x faster: 2000 readings/s per channel
-const float ANTI_ALIAS_CUTOFF_HZ = 80.0;  // low-pass before keeping every 8th value
-const int ANTI_ALIAS_ORDER = 8;
-const int ADC_READS_PER_SAMPLE = 1;
-
-// ---- Voltage divider + gain (same as Stage 6) ----
-const float DIVIDER_R_TOP_OHMS    = 10000.0;  // amp output -> ADC pin
-const float DIVIDER_R_BOTTOM_OHMS = 20000.0;  // ADC pin -> GND
-const float DIVIDER_RATIO = DIVIDER_R_BOTTOM_OHMS / (DIVIDER_R_TOP_OHMS + DIVIDER_R_BOTTOM_OHMS);  // 0.667
-const float AMP_GAIN = 1990.0;                // gain of one amp board ("Inst Amp Gain" pot!)
-const float TOTAL_GAIN = AMP_GAIN * DIVIDER_RATIO;  // electrodes -> ADC pin
-const float ADC_MAX_MV = 3100.0;              // top of the ADC range (ADC_11db on the ESP32-S3)
+// ---- Electrode names (the names themselves are in include/hardware_config.h) ----
+const char *CH1_ELECTRODE = CH1_ELECTRODE_NAME;  // "Fp1"
+const char *CH2_ELECTRODE = CH2_ELECTRODE_NAME;  // "Fp2"
 
 // ---- Fake signal (sizes at the ELECTRODES, in microvolts RMS) ----
 const float FAKE_BACKGROUND_UV = 10.0;   // 1/f ("pink") background noise
@@ -94,11 +91,8 @@ const int SAMPLING_TASK_PRIORITY = 10;     // higher than loop() (priority 1)
 const int SERIAL_TX_BUFFER_BYTES = 8192;   // room for ~1.5 s of data waiting to go to the laptop
 
 // ============================ DERIVED NUMBERS ================================
-const int CHANNEL_COUNT = 2;
-const uint8_t CHANNEL_PINS[CHANNEL_COUNT] = {EEG_CH1_PIN, EEG_CH2_PIN};
-const int ADC_SAMPLE_RATE_HZ = SAMPLE_RATE_HZ * OVERSAMPLE_FACTOR;  // 2000
-
-static_assert(OVERSAMPLE_FACTOR >= 1 && OVERSAMPLE_FACTOR <= 32, "OVERSAMPLE_FACTOR must be 1 to 32");
+// CHANNEL_COUNT = 2, CHANNEL_PINS = {A0, A1}, ADC_SAMPLE_RATE_HZ = 2000 and the
+// check that OVERSAMPLE_FACTOR is 1 to 32 are in include/hardware_config.h.
 
 // ============================== SAMPLES + QUEUE ==============================
 

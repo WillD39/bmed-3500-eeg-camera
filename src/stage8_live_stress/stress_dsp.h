@@ -243,7 +243,7 @@ class SectionAnalyzer {
 
  private:
   // The filter chain: biquads in "transposed direct form II", like
-  // src/stage6_eeg_test/bandpass_filter.h and scipy.signal.sosfilt:
+  // include/bandpass_filter.h and scipy.signal.sosfilt:
   //     y = b0*x + z1;   z1 = b1*x - a1*y + z2;   z2 = b2*x - a2*y
   void filterSettled() {
     double z1[M::FILTER_BIQUADS], z2[M::FILTER_BIQUADS];

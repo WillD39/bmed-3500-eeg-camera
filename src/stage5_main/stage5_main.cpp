@@ -38,8 +38,9 @@
 // This file: setup() + loop(), the start-up banner, choosing the mode, the BOOT
 // button, the SD card. See stage5.h for what the other files do.
 //
-// To build this stage, platformio.ini must contain:
-//     build_src_filter = +<stage5_main/>
+// To build and upload this stage, pick its environment in the PlatformIO bar
+// at the bottom of VS Code (or: pio run -e camera -t upload). In platformio.ini:
+//     [env:camera]   build_src_filter = +<stage5_main/> +<camera_common/>
 // =============================================================================
 
 #include "stage5.h"

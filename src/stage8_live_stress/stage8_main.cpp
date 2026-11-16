@@ -46,8 +46,9 @@
 // This file: setup() + loop(), the start-up banner, choosing the mode, the BOOT
 // button, the SD card. See stage8.h for what the other files do.
 //
-// To build this stage, platformio.ini must contain:
-//     build_src_filter = +<stage8_live_stress/>
+// To build and upload this stage, pick its environment in the PlatformIO bar
+// at the bottom of VS Code (or: pio run -e live_stress -t upload). In platformio.ini:
+//     [env:live_stress]   build_src_filter = +<stage8_live_stress/> +<camera_common/>
 // =============================================================================
 
 #include "stage8.h"

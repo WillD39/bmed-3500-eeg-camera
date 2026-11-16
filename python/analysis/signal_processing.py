@@ -26,7 +26,7 @@ The exact filter design (printed by `python -m analysis.self_check`):
   * Notch 60 Hz, Q = 10                  -> 1 biquad
   Each biquad uses the "Audio EQ Cookbook" formulas (bilinear transform, the
   -3 dB point exactly at the cutoff) and runs as "transposed direct form II"
-  in double precision - identical to src/stage6_eeg_test/bandpass_filter.h
+  in double precision - identical to include/bandpass_filter.h
   and notch_filter.h, and to scipy.signal.sosfilt.
 """
 

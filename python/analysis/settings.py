@@ -45,11 +45,11 @@ MIN_BASELINE_SECTIONS = 5
 # -----------------------------------------------------------------------------
 # Band-pass: Butterworth, order 4 on each edge = a 4th-order high-pass at 1 Hz
 # followed by a 4th-order low-pass at 40 Hz (the same design as
-# src/stage6_eeg_test/bandpass_filter.h with configure(250, 1, 40, 4)).
+# include/bandpass_filter.h with configure(250, 1, 40, 4)).
 BANDPASS_LOW_HZ = 1.0
 BANDPASS_HIGH_HZ = 40.0
 BANDPASS_ORDER = 4
-# Notch: removes mains hum (same design as src/stage6_eeg_test/notch_filter.h)
+# Notch: removes mains hum (same design as include/notch_filter.h)
 NOTCH_HZ = 60.0
 NOTCH_Q = 10.0
 

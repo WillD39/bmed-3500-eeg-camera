@@ -1,7 +1,8 @@
 // notch_filter.h
 // =============================================================================
 // A NOTCH filter: removes one frequency (here 60 Hz mains hum) and almost
-// nothing else (used by Stage 6, together with bandpass_filter.h).
+// nothing else (used by Stage 6, together with bandpass_filter.h. Both files
+// live in include/ because Stages 7 and 8 use bandpass_filter.h too).
 //
 // Why a notch: a low-pass filter shrinks 60 Hz only a little when its cutoff is
 // close to 60 Hz (a 40 Hz, order 4 low-pass: 60 Hz -> about 1/9). A notch is a

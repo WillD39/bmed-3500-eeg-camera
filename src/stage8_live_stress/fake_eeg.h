@@ -21,7 +21,7 @@
 #define M_PI 3.14159265358979323846
 #endif
 
-#include "../stage6_eeg_test/bandpass_filter.h"
+#include "bandpass_filter.h"  // (include/, shared with Stages 6 and 7)
 
 class FakeEeg {
  public:

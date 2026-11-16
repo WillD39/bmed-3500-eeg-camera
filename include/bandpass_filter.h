@@ -1,6 +1,7 @@
 // bandpass_filter.h
 // =============================================================================
-// A Butterworth BAND-PASS filter for one EEG channel (used by Stage 6).
+// A Butterworth BAND-PASS filter for one EEG channel (used by Stages 6, 7 and 8:
+// the live-plot filter, the anti-aliasing low-pass and the fake EEG).
 //
 // A band-pass filter keeps the frequencies between a LOW and a HIGH cutoff and
 // shrinks everything outside them. This one is two filters in a row:
@@ -31,7 +32,7 @@
 //     filter.configure(250, 1.0, 40.0, 4);  // samples/s, low Hz, high Hz, order (0 = off)
 //     float out = filter.process(in);        // once for every sample, in order
 // With a low cutoff of 0 it is a plain LOW-PASS filter (no high-pass part).
-// Stage 6 uses that for anti-aliasing, before keeping every 8th sample.
+// Stages 6, 7 and 8 use that for anti-aliasing, before keeping every 8th sample.
 // =============================================================================
 #pragma once
 

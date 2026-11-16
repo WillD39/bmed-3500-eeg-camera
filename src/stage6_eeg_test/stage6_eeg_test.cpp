@@ -49,8 +49,9 @@
 // right away. Because it has a higher priority than loop(), it runs the moment
 // it is woken, even while loop() is busy printing or doing an FFT.
 //
-// To build this stage, platformio.ini must contain:
-//     build_src_filter = +<stage6_eeg_test/>
+// To build and upload this stage, pick its environment in the PlatformIO bar
+// at the bottom of VS Code (or: pio run -e eeg_test -t upload). In platformio.ini:
+//     [env:eeg_test]   build_src_filter = +<stage6_eeg_test/>
 // =============================================================================
 
 #include <Arduino.h>
@@ -60,8 +61,9 @@
 #include <arduinoFFT.h>           // Fast Fourier Transform (downloaded by PlatformIO, see lib_deps)
 #include <esp_sleep.h>            // deep sleep (for the sleep switch)
 #include <driver/rtc_io.h>        // keeps the sleep switch's pull-up on during deep sleep
-#include "bandpass_filter.h"      // our Butterworth band-pass filter (in this folder)
-#include "notch_filter.h"         // our 60 Hz notch filter (in this folder)
+#include "hardware_config.h"      // pins, sample rate, oversampling, divider, gain (include/, shared)
+#include "bandpass_filter.h"      // our Butterworth band-pass filter (include/, shared with Stages 7 and 8)
+#include "notch_filter.h"         // our 60 Hz notch filter (include/)
 
 // The hardware timer functions used below were changed in version 3.0 of the
 // ESP32 Arduino core. Stop with a clear message on an older version.
@@ -71,63 +73,20 @@
 
 // ============================== SETTINGS =====================================
 
-// ---------------------------- Pins -------------------------------------------
-// On the XIAO ESP32S3, A0 is the same pin as D0 (GPIO 1), and A1 is the same
-// pin as D1 (GPIO 2). Both are on ADC1, which still works when WiFi is on.
-const uint8_t EEG_CH1_PIN = A0;  // channel 1
-const uint8_t EEG_CH2_PIN = A1;  // channel 2
-
-// ---------------------------- Sampling ---------------------------------------
-// Samples per second, per channel, that the rest of the program gets (plot,
-// FFT, filters, noise test). The ADC itself runs OVERSAMPLE_FACTOR times faster.
-const int SAMPLE_RATE_HZ = 250;
-
-// How many quick ADC readings are averaged into each ADC reading. With
-// oversampling, keep this at 1 (the anti-aliasing filter already averages).
-const int ADC_READS_PER_SAMPLE = 1;
-
-// ---------------------------- Oversampling (anti-aliasing) -------------------
-// The ADC can only tell frequencies apart up to HALF its sampling rate. Above
-// that, a frequency "folds" (aliases) down to a lower one: sampled 250 times
-// per second, 240 Hz looks exactly like 10 Hz, and 180 Hz like 70 Hz. Mains
-// hum has harmonics at 120, 180, 240, 300 Hz ..., and the amp board's analog
-// filter only rolls off slowly (about 10 dB per decade), so they reach the ADC.
-// Once folded into the EEG band, no filter can ever remove them.
-//
-// The fix, in software: read the ADC OVERSAMPLE_FACTOR times faster (here
-// 2000 per second), so frequencies up to 1000 Hz arrive as themselves. A
-// sharp digital low-pass (ANTI_ALIAS_CUTOFF_HZ, ANTI_ALIAS_ORDER) removes
-// everything above 80 Hz, and then only every OVERSAMPLE_FACTOR-th value is
-// kept, which gives the 250 samples per second used everywhere else. Only what
-// is above 1000 Hz can still fold, and the hum has little up there.
-//   8  -> ADC at 2000/s (safe default)      16 -> ADC at 4000/s (folding only above 2000 Hz)
-//   1  -> off: the ADC runs at 250/s, like before
-// The 'h' status shows "late" readings if the board can't keep up.
-const int OVERSAMPLE_FACTOR = 8;
-const float ANTI_ALIAS_CUTOFF_HZ = 80.0;  // keeps 0 - 60 Hz unchanged (the notch removes 60 Hz later)
-const int ANTI_ALIAS_ORDER = 8;           // very steep: 240 Hz is shrunk about 10,000 times (-79 dB)
-
-// --------------------- Voltage divider + gain --------------------------------
-// Each amp board output goes through its own voltage divider before the pin:
-//     amp output ---[ 10 kOhm ]---+--- A0 (or A1)
-//                                 |
-//                             [ 20 kOhm ]
-//                                 |
-//                                GND
-// The pin sees  R_BOTTOM / (R_TOP + R_BOTTOM) = 20 / 30 = 0.667  of the amp
-// output, so the amp's 2.5 V middle becomes ~1.67 V, safely inside the ADC range.
-const float DIVIDER_R_TOP_OHMS    = 10000.0;  // from the amp output to the ADC pin
-const float DIVIDER_R_BOTTOM_OHMS = 20000.0;  // from the ADC pin to GND
-const float DIVIDER_RATIO = DIVIDER_R_BOTTOM_OHMS / (DIVIDER_R_TOP_OHMS + DIVIDER_R_BOTTOM_OHMS);
-
-// Gain of ONE amp board (our design: 1990). If you measure the real gain of
-// your board, put it here.
-const float AMP_GAIN = 1990.0;
-
-// Total analog gain from the electrodes to the ADC pin. Used to turn millivolts
-// at the ADC into microvolts at the electrodes ("input-referred"):
-//     uV at the electrodes = mV at the ADC x 1000 / TOTAL_GAIN
-const float TOTAL_GAIN = AMP_GAIN * DIVIDER_RATIO;  // = 1990 x 0.667 = 1326.7
+// ---------------------------- Pins, sampling, oversampling, divider, gain ----
+// These are the same in every program, so they are in include/hardware_config.h
+// (with the full explanations that used to be here):
+//   EEG_CH1_PIN = A0, EEG_CH2_PIN = A1           the two amp board outputs
+//   SAMPLE_RATE_HZ = 250                         samples/s per channel the program gets
+//   ADC_READS_PER_SAMPLE = 1                     keep at 1 with oversampling
+//   OVERSAMPLE_FACTOR = 8, ANTI_ALIAS_CUTOFF_HZ = 80, ANTI_ALIAS_ORDER = 8
+//                                                the ADC runs at 2000/s, then an 80 Hz
+//                                                low-pass, then every 8th value is kept
+//                                                (removes aliasing of mains harmonics)
+//   DIVIDER_R_TOP_OHMS = 10k, DIVIDER_R_BOTTOM_OHMS = 20k -> DIVIDER_RATIO = 0.667
+//   AMP_GAIN = 1990                              put your MEASURED gain there
+//   TOTAL_GAIN = AMP_GAIN x DIVIDER_RATIO        uV at the electrodes = mV x 1000 / TOTAL_GAIN
+// The 'h' status shows "late" readings if the board can't keep up with OVERSAMPLE_FACTOR.
 
 // ---------------------------- Plot mode (p) ----------------------------------
 // true  = Teleplot format, one value per line:   >CH1_mV:<time in ms>:12.34
@@ -185,7 +144,7 @@ const float PEAK_MAX_HZ = 40.0;
 // ---------------------------- Signal checks (in f mode) ----------------------
 const int   LINE_FREQ_HZ = 60;           // mains power frequency: 60 Hz in the US, 50 Hz in Europe
 const float LINE_HALF_WIDTH_HZ = 2.0;    // "60 Hz noise" = power between 58 and 62 Hz
-const float ADC_MAX_MV = 3100.0;         // top of the ADC range with ADC_11db (ESP32-S3)
+// (ADC_MAX_MV = 3100, the top of the ADC range with ADC_11db, is in include/hardware_config.h)
 const float ADC_LOW_RAIL_MV  = 100.0;    // a reading below this = stuck at the bottom (0 V)
 const float ADC_HIGH_RAIL_MV = 3000.0;   // a reading above this = at the top of the ADC range
 // Less AC signal than this (RMS, mV at the ADC) counts as a "flat line". Set it
@@ -216,8 +175,8 @@ const float FAKE_FREQ_2_HZ        = 20.0;    // ...and 's' switches it to this o
 //   switch closed -> pin reads LOW  (connected to GND) -> DEEP SLEEP
 // With no switch wired, the pin stays HIGH, so the program simply runs.
 // D3 = GPIO 4. Only GPIO 0 - 21 can wake the ESP32-S3, so D6/D7 can't be used.
+// (SLEEP_SWITCH_PIN = D3 is in include/hardware_config.h, with the other pins.)
 const bool USE_SLEEP_SWITCH = true;
-const uint8_t SLEEP_SWITCH_PIN = D3;
 const unsigned long SLEEP_SWITCH_DEBOUNCE_MS = 200;  // must stay closed this long (ignores switch bounce)
 
 // ---------------------------- Other ------------------------------------------
@@ -237,12 +196,11 @@ const unsigned long QUIET_REMINDER_MS = 15000;  // in quiet mode, remind the com
 
 // ============================ DERIVED NUMBERS ================================
 // Calculated from the settings above. You don't need to change these.
-const int CHANNEL_COUNT = 2;
-const uint8_t CHANNEL_PINS[CHANNEL_COUNT] = {EEG_CH1_PIN, EEG_CH2_PIN};
+// (CHANNEL_COUNT = 2, CHANNEL_PINS = {A0, A1} and ADC_SAMPLE_RATE_HZ = 2000
+//  ADC readings/s per channel are in include/hardware_config.h.)
 const char *const CHANNEL_NAMES[CHANNEL_COUNT] = {"CH1", "CH2"};
 const char *const CHANNEL_PIN_NAMES[CHANNEL_COUNT] = {"A0", "A1"};
 
-const int ADC_SAMPLE_RATE_HZ = SAMPLE_RATE_HZ * OVERSAMPLE_FACTOR;          // 2000 ADC readings/s per channel
 const int WINDOW_SAMPLES     = SAMPLE_RATE_HZ * FFT_WINDOW_MS / 1000;       // 500 samples = 2 s
 const int HOP_SAMPLES        = SAMPLE_RATE_HZ * FFT_EVERY_MS / 1000;        // 125 samples = 0.5 s
 const int NOISE_TEST_SAMPLES = SAMPLE_RATE_HZ * NOISE_TEST_SECONDS;         // 2500 samples = 10 s
