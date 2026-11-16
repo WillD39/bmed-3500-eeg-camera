@@ -26,6 +26,11 @@ Everything is saved in data/<participant_id>_<date>_<time>/ :
 
 Press Esc at any time to stop the session (everything recorded so far is
 kept). F11 switches full screen on/off.
+
+CAPTURE MODE (the other button on the start screen) is for testing the
+signal, not for the study: short labelled recordings ("eyes closed",
+"off-head shorted", ...) with band powers and time-domain features, saved in
+data_captures/<date>_<time>/. See capture_mode.py.
 """
 
 from __future__ import annotations
@@ -43,6 +48,7 @@ from tkinter import messagebox, ttk
 
 from arithmetic import make_question
 from eeg_link import QUALITY_SECONDS, SIMULATED_PORT, EegLink, check_quality, list_serial_ports
+from live_plot import LivePlot
 
 APP_VERSION = "1.0.0"
 
@@ -90,6 +96,18 @@ DEBRIEF_TEXT = ("Thank you for taking part. Please note: the \"average\" score s
 
 # Where the sessions are saved: <project folder>/data (git-ignored, never commit it!)
 DATA_FOLDER = Path(__file__).resolve().parents[2] / "data"
+
+# ---- Amp gain of each channel (electrodes -> amp output, before the voltage divider) ----
+# None = use the gain the board reports (AMP_GAIN in Stage 7). If you measured
+# your two amp boards, put their gains here, e.g. (382.0, 377.0): Capture mode
+# then shows µV at the electrodes with each channel's own gain, and sessions
+# save these numbers in meta.json ("channel_amp_gains").
+CHANNEL_AMP_GAINS = (None, None)
+
+# ---- Capture mode (signal validation, see capture_mode.py) ----
+CAPTURE_DEFAULT_SECONDS = 10
+CAPTURE_LABELS = ("off-head shorted", "saline sponge", "eyes open", "eyes closed", "blink", "jaw clench")
+CAPTURE_FOLDER = Path(__file__).resolve().parents[2] / "data_captures"  # git-ignored
 
 # ---- Colors and fonts ----
 BG = "#f4f5f7"
@@ -181,6 +199,8 @@ class StressTaskApp:
         self.task: TaskState | None = None
         self._last_received = 0
         self._connect_result: str | None = None
+        self._when_connected = None
+        self.capture_mode = None       # the CaptureMode screen, while it is open
 
         self._update_status_line()
         self.show_start_screen()
@@ -288,11 +308,19 @@ class StressTaskApp:
         tk.Checkbutton(safety, text="Participant has given consent", variable=self.consent_var, bg=BG,
                        font=(FONT, 12), activebackground=BG).pack(anchor="w")
 
-        self.start_button = tk.Button(frame, text="Start session", font=(FONT, 14, "bold"), width=18,
+        buttons = tk.Frame(frame, bg=BG)
+        buttons.pack(pady=8)
+        self.start_button = tk.Button(buttons, text="Start session", font=(FONT, 14, "bold"), width=18,
                                       command=self._on_start_clicked)
-        self.start_button.pack(pady=8)
+        self.start_button.pack(side="left", padx=8)
+        self.capture_button = tk.Button(buttons, text="Capture mode (signal tests)", font=(FONT, 12), width=24,
+                                        command=self._on_capture_clicked)
+        self.capture_button.pack(side="left", padx=8)
         self.primary_button = self.start_button
         self.start_message = self.label(frame, "", 11, MUTED)
+        self.label(frame, "Capture mode records short labelled tests (noise floor, eyes open/closed, ...) "
+                          "instead of a study session. It needs only the EEG source and the battery item.",
+                   10, MUTED, wrap=700, pady=(0, 4))
 
         for var in (self.pid_var, self.port_var, self.fake_var, self.battery_var, self.consent_var):
             var.trace_add("write", lambda *args: self._update_start_button())
@@ -315,6 +343,15 @@ class StressTaskApp:
             return "Tick both safety items to continue."
         return ""
 
+    def _capture_problem(self) -> str:
+        """Why Capture mode can't start yet ('' = it can). No ID or consent needed:
+        it's a signal test, not the study. Electrical safety still applies."""
+        if not self.port_var.get():
+            return "Choose the EEG source."
+        if not self.battery_var.get():
+            return "Tick \"Laptop is unplugged\" to use Capture mode."
+        return ""
+
     def _update_start_button(self):
         simulated = self.port_var.get() == SIMULATED_PORT
         if simulated and not self.fake_var.get():
@@ -322,17 +359,29 @@ class StressTaskApp:
         self.fake_check.config(state="disabled" if simulated else "normal")
         problem = self._start_problem()
         self.start_button.config(state="disabled" if problem else "normal")
+        self.capture_button.config(state="disabled" if self._capture_problem() else "normal")
         self.start_message.config(text=problem, fg=MUTED)
 
     def _on_start_clicked(self):
         if self._start_problem():
             return
+        self._connect(self._begin_session)
+
+    def _on_capture_clicked(self):
+        if self._capture_problem():
+            return
+        self._connect(self._begin_capture_mode)
+
+    def _connect(self, when_connected):
+        """Connects to the board in the background, then calls when_connected()."""
         self.start_button.config(state="disabled")
+        self.capture_button.config(state="disabled")
         self.start_message.config(text="Connecting to the EEG board...", fg=MUTED)
         choice = self.port_var.get()
         port = None if choice == SIMULATED_PORT else self._ports.get(choice)
         self.link = EegLink(port=port, use_fake=self.fake_var.get())
         self._connect_result = None
+        self._when_connected = when_connected
 
         def connect_in_background():
             try:
@@ -353,7 +402,42 @@ class StressTaskApp:
             self.link = None
             self._update_start_button()
             return
-        self._begin_session()
+        self._when_connected()
+
+    # =========================================================================
+    #                 CAPTURE MODE (signal tests, see capture_mode.py)
+    # =========================================================================
+    def channel_gains(self) -> tuple[list[float], float]:
+        """([amp gain CH1, amp gain CH2], divider ratio): CHANNEL_AMP_GAINS where
+        set, otherwise the gain the board reports."""
+        info = self.link.info if self.link else {}
+        board_gain = float(info.get("amp_gain") or 1990.0)
+        divider = float(info.get("divider_ratio") or 2.0 / 3.0)
+        gains = [float(g) if g else board_gain for g in CHANNEL_AMP_GAINS]
+        return gains, divider
+
+    def _begin_capture_mode(self):
+        try:
+            from capture_mode import CaptureMode  # needs numpy, scipy and matplotlib
+        except ImportError as exc:
+            self.start_message.config(text=f"Capture mode needs more Python packages ({exc}). Run:  "
+                                           "pip install -r python\\requirements.txt", fg=RED)
+            self.link.close()
+            self.link = None
+            self._update_start_button()
+            return
+        gains, divider = self.channel_gains()
+        self.link.start_stream()  # data for the plot and captures, but no session recording
+        self.capture_mode = CaptureMode(self, self.link, gains, divider, folder=CAPTURE_FOLDER,
+                                        labels=CAPTURE_LABELS, default_seconds=CAPTURE_DEFAULT_SECONDS)
+
+    def leave_capture_mode(self):
+        """Back to the start screen (called by Capture mode's Back button)."""
+        if self.link is not None:
+            self.link.stop()
+            self.link = None
+        self.capture_mode = None
+        self.show_start_screen()
 
     def _begin_session(self):
         self.participant_id = self.pid_var.get().strip()
@@ -383,49 +467,19 @@ class StressTaskApp:
                    12, MUTED, wrap=1000)
         if self.link.use_fake:
             self.label(frame, "FAKE EEG - not a real signal", 14, ORANGE, bold=True)
-        self.plot = tk.Canvas(frame, width=1100, height=420, bg="white", highlightthickness=1,
-                              highlightbackground="#d8dde5")
-        self.plot.pack(pady=8)
-        names = self._channel_names()
-        colors = (ORANGE, ACCENT)
-        self._plot_lines = [self.plot.create_line(0, 0, 0, 0, fill=colors[i], width=1) for i in range(2)]
-        self._plot_texts = [self.plot.create_text(8, 8 + i * 210, anchor="nw", text=names[i], fill=MUTED,
-                                                  font=(FONT, 10)) for i in range(2)]
-        self.plot.create_line(0, 210, 1100, 210, fill="#d8dde5")
+        # The live plot (live_plot.py): each channel with its own scale, redrawn 10x per second
+        self.plot = LivePlot(frame, self.link, self._channel_names(), self.after, width=1100, height=420,
+                             seconds=PLOT_SECONDS)
+        self.plot.canvas.pack(pady=8)
         self._quality_labels = [self.label(frame, "", 13, MUTED, wrap=1100, pady=2) for _ in range(2)]
         self.primary_button = tk.Button(frame, text="Signal looks good - continue to baseline",
                                         font=(FONT, 13, "bold"), command=self._end_signal_check)
         self.primary_button.pack(pady=10)
-        self._draw_plot()
         self._show_quality()
 
     def _channel_names(self) -> tuple[str, str]:
         info = self.link.info if self.link else {}
         return (f"CH1 ({info.get('ch1_electrode', 'Fp1')}, A0)", f"CH2 ({info.get('ch2_electrode', 'Fp2')}, A1)")
-
-    def _draw_plot(self):
-        """Redraws the live plot 10 times per second (each channel, its own scale)."""
-        samples = self.link.recent_samples(PLOT_SECONDS)
-        width, panel = 1100, 210
-        left = 10
-        if len(samples) > 2:
-            per_pixel = max(1, len(samples) // (width - left))
-            n_max = PLOT_SECONDS * self.link.sample_rate_hz
-            for ch in range(2):
-                values = [s[ch] for s in samples]
-                mean = sum(values) / len(values)
-                span = max(5.0, max(abs(v - mean) for v in values)) * 1.15
-                middle = ch * panel + panel / 2 + 8
-                scale = (panel / 2 - 16) / span
-                coords = []
-                for start in range(0, len(values), per_pixel):  # min and max per pixel: hum stays visible
-                    chunk = values[start:start + per_pixel]
-                    x = width - (len(values) - start) / n_max * (width - left)
-                    coords += [x, middle - (max(chunk) - mean) * scale, x, middle - (min(chunk) - mean) * scale]
-                self.plot.coords(self._plot_lines[ch], *coords)
-                self.plot.itemconfigure(self._plot_texts[ch], text=f"{self._channel_names()[ch]}   "
-                                                                   f"(scale ±{span:.0f} mV around {mean:.0f} mV)")
-        self.after(100, self._draw_plot)
 
     def _show_quality(self):
         samples = self.link.recent_samples(QUALITY_SECONDS)
@@ -824,7 +878,7 @@ class StressTaskApp:
                 return
             self.finish_session(aborted=True)
         elif self.link is not None and not self.session_started:
-            self.link.close()
+            self.link.stop()  # (Capture mode, or still on the start screen)
         self.root.destroy()
 
     # =========================================================================
@@ -861,6 +915,7 @@ class StressTaskApp:
             "amp_gain": info.get("amp_gain"),
             "divider_ratio": info.get("divider_ratio"),
             "total_gain": info.get("total_gain"),
+            "channel_amp_gains": list(CHANNEL_AMP_GAINS),  # the app setting (None = the board's amp_gain)
             "units": info.get("units"),
             "channels": {"ch1": info.get("ch1_electrode", "Fp1"), "ch2": info.get("ch2_electrode", "Fp2")},
             "firmware": info,

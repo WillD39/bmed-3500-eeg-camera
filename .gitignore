@@ -13,6 +13,8 @@ data/
 # (they list participant IDs and per-section results)
 data_synthetic/
 analysis_results/
+# Capture mode recordings (signal tests from the stress-task app)
+data_captures/
 
 # Python
 python/.venv/

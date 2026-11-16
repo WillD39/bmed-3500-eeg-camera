@@ -24,6 +24,7 @@ include/stress_model_testvector.h   <- one 4-s section + expected results, for t
 models/stress_model.json            <- the same model, readable (GENERATED)
 data/                               <- recorded sessions (created by the app, NEVER committed)
 data_synthetic/                     <- fake sessions for testing the analysis (gitignored)
+data_captures/                      <- Capture mode recordings (signal tests, gitignored)
 analysis_results/                   <- analysis reports and plots (gitignored)
 ```
 
@@ -841,13 +842,17 @@ sample_index,ch1_mV,ch2_mV
 
 ## Stress study app (python/stress_task)
 
-A Python program for the laptop. It runs the experiment on screen and records the EEG from Stage 7 at the same time.
+A Python program for the laptop. It runs the experiment on screen and records the EEG from Stage 7 at the same time. It also has a **Capture mode** for testing the signal (noise floor, eyes open vs. closed): see [Capture mode](#capture-mode-signal-tests).
 
 ```
-python/stress_task/stress_task.py   <- the screens and the study settings (start here)
-python/stress_task/eeg_link.py      <- talks to the board, records eeg.csv + events.csv, signal checks, simulator
-python/stress_task/arithmetic.py    <- makes the arithmetic questions
-python/requirements.txt             <- the Python packages it needs (pyserial)
+python/stress_task/stress_task.py         <- the screens and the study settings (start here)
+python/stress_task/eeg_link.py            <- talks to the board, records eeg.csv + events.csv, signal checks, simulator
+python/stress_task/arithmetic.py          <- makes the arithmetic questions
+python/stress_task/live_plot.py           <- the live plot of both channels (signal check + Capture mode)
+python/stress_task/capture_mode.py        <- Capture mode: the screen, the table, the charts, saving
+python/stress_task/capture_features.py    <- Capture mode: the band powers and time-domain features
+python/stress_task/capture_self_check.py  <- checks Capture mode's numbers (no hardware)
+python/requirements.txt                   <- the Python packages it needs (pyserial; Capture mode also numpy, scipy, matplotlib)
 ```
 
 ### Setup (once per laptop)
@@ -949,8 +954,83 @@ All at the top of `stress_task.py`:
 | `DIFFICULTY` | 2 for all | Question level per part (1–3, see `arithmetic.py`) |
 | `FAKE_AVERAGE_MIN_PCT`, `FAKE_AVERAGE_MARGIN_PCT` | 75, 15 | The fake "average" is at least 75%, and at least 15 points above the participant |
 | `DEBRIEF_TEXT` | | The debrief note on the end screen |
+| `CHANNEL_AMP_GAINS` | `(None, None)` | Measured amp gain of CH1 and CH2. `None` = the board's `AMP_GAIN`. Used by Capture mode for µV, and saved in `meta.json`. |
+| `CAPTURE_DEFAULT_SECONDS`, `CAPTURE_LABELS` | 10, the 6 labels | Capture mode's default duration and label list |
 
 The signal-check thresholds (flat line, clipping, very large, 60 Hz) are at the top of `eeg_link.py`.
+
+### Capture mode (signal tests)
+
+Capture mode is for **checking the signal, not for the study**. You record short labelled captures ("off-head shorted", "eyes closed", ...) and compare them side by side. Use it to measure the noise floor, to see whether alpha shows up with the eyes closed, and to see what blinks and jaw clenches look like.
+
+**Starting it:** on the start screen, choose the EEG source (the XIAO with **Stage 7**, or `Simulated (no board)`), tick **Laptop is unplugged** and click **Capture mode (signal tests)**. No participant ID or consent box is needed. If electrodes are on a person, the [safety rules](#safety-and-ethics-rules) still apply.
+
+**The screen:**
+
+- The same **live plot** as the signal check. The scale is also shown in µV at the electrodes.
+- **Label:** pick one of `off-head shorted`, `saline sponge`, `eyes open`, `eyes closed`, `blink`, `jaw clench`, or type your own. **Duration:** default 10 s. Press **Capture** (or Enter).
+  - Each capture records 1 extra second first, so the 1 Hz filter can settle. That second is filtered but left out of the numbers.
+- **Simulated signal** (Simulated board only): `eyes open (normal)`, `eyes closed (strong alpha)` (alpha 3× bigger) or `shorted inputs (noise only)` (only amplifier noise and a little 60 Hz). Picking a label also picks the matching simulated signal.
+- **Captures** tab: every capture, one row per channel:
+  - Absolute power (µV²) and relative power (%) in delta 1–4, theta 4–8, alpha 8–13, beta 13–30 and gamma 30–40 Hz
+  - Peak frequency
+  - RMS, peak-to-peak, variance, zero crossings per second, Hjorth mobility and complexity
+  - The 60 Hz hum before filtering, and the number of lost samples
+- **Band power chart** tab: bars of band power per capture, for the channel chosen above the tabs. Absolute (log scale) or relative.
+- **Compare (dB vs. reference)** tab: pick a **reference label**. Every other label's band power is shown relative to it in **dB** = 10 × log10(power / reference power), with repeated captures of a label averaged.
+  - With a noise reference (`off-head shorted` or `saline sponge`), that is the **signal-to-noise ratio per band**.
+  - +3 dB = 2× the power, +10 dB = 10×, +20 dB = 100×.
+
+**How the numbers are computed** (`capture_features.py`), all in µV at the electrodes:
+
+1. µV = ADC mV × 1000 / (amp gain × divider ratio), with each channel's own gain (`CHANNEL_AMP_GAINS`).
+2. The same filters as `python/analysis`: band-pass 1–40 Hz + 60 Hz notch.
+3. The same Welch spectrum: 2-s Hann windows every 1 s, so they overlap by 1 s.
+4. Band power = the spectrum added up over the band (low edge included, high edge excluded).
+5. The time-domain features are computed on the filtered signal.
+
+To change the bands or the time-domain features, edit `BANDS` or `TIME_DOMAIN_FEATURES` at the top of `capture_features.py`. The table, `captures.csv` and the chart follow those lists.
+
+**What it saves:** `data_captures/<date>_<time>/` (gitignored), made at the first capture:
+
+| File | What's in it |
+|---|---|
+| `captures.csv` | One row per capture and channel: label, time, source, gain, lost samples, and every feature |
+| `capture_01_<label>.csv` ... | The raw samples: `sample_index`, `seconds`, `analyzed` (0 = the warm-up second), mV at the ADC, µV at the electrodes (mean removed, not filtered) |
+| `meta.json` | Source, firmware, gains, and exactly how the numbers were computed |
+
+**Gains:** Capture mode uses the gain the board reports (`AMP_GAIN` in Stage 7), unless you set `CHANNEL_AMP_GAINS = (gain_ch1, gain_ch2)` at the top of `stress_task.py`. Do that after measuring each amp board, because a wrong gain makes every µV number wrong. Sessions save the setting in `meta.json` as `channel_amp_gains`. The analysis and Stage 8 still use the board's single `amp_gain`.
+
+**Checking it without hardware:** `python python\stress_task\capture_self_check.py`. It tests known signals: a 10 Hz sine must give RMS 14.1 µV, peak 10 Hz, 20 crossings/s, mobility 0.251 and complexity 1.0. It also runs the simulated board for ~25 s. It should end with `ALL PASSED`.
+
+#### Noise-floor test (inputs shorted, or saline sponge)
+
+This shows how much noise the amp boards + ADC add with **no brain signal at all**. Every real recording has to be well above this.
+
+1. Laptop on battery. Amp boards powered and wired to the XIAO as usual, XIAO running **Stage 7**. **No person connected.**
+2. **Shorted inputs:** connect each amp board's electrode inputs together (+, − and reference/bias, with a short wire or the electrode clips on one bare wire). Or use a **saline sponge**: soak a sponge in salt water and put all the electrodes on it. That also includes the electrodes and leads.
+3. Start Capture mode. Let the plot settle for a few seconds, then capture label `off-head shorted` (or `saline sponge`), 10 s, **three times**.
+4. Read the **Captures** table:
+   - **RMS** is the noise floor in the 1–40 Hz band, at the electrodes. Good EEG amplifiers stay under about 1 µV RMS; a few µV is usable; tens of µV means a problem (wiring, a wrong `AMP_GAIN`, interference).
+   - Band powers show where the noise sits.
+   - **60 Hz** shows mains pickup. Check it again with the laptop charger unplugged and nothing mains-powered nearby.
+   - The three repeats should agree within a few dB. If they don't, the noise isn't stable.
+5. Keep this capture folder: it is the **reference** for the SNR (next test).
+
+#### Eyes-open vs. eyes-closed test (alpha)
+
+Closing the eyes makes the alpha rhythm (8–13 Hz) stronger. It's strongest at the back of the head, but usually visible at Fp1/Fp2 too. It's the standard check that you are recording real EEG.
+
+1. Same session as the noise-floor test if possible, so the reference is in the same folder. Electrodes on Fp1/Fp2 (and reference), good contact. The person sits relaxed and still, jaw loose. Laptop on battery.
+2. Capture `eyes open` for 10 s while the person looks at one spot without blinking much. Then capture `eyes closed` for 10 s (start capturing about 2 s after the eyes close). Alternate **eyes open, eyes closed, ×3**, so slow drifts don't line up with one condition.
+3. Optional: capture `blink` (blinking every second or so) and `jaw clench`, to see what artifacts look like. Blinks raise delta and peak-to-peak. Clenching raises beta and gamma (muscle).
+4. Read the results:
+   - **Captures:** eyes closed should show more **alpha %**, a **peak frequency** of 8–12 Hz, and a bigger alpha µV².
+   - **Compare**, reference `eyes open`: **alpha dB** for eyes closed should be clearly positive. Several dB is typical at the forehead; it's larger at the back of the head.
+   - **Compare**, reference `off-head shorted`: every band of eyes open and eyes closed should be well above 0 dB. That is the SNR per band. Around +10 dB or more is good. A band near 0 dB means that band is mostly amplifier noise.
+5. No alpha increase at all? Check the electrode contact and the gain, keep the person relaxed (alpha drops with effort or anxiety), and try a longer capture (30 s).
+
+With `Simulated (no board)` the same steps work without hardware. "eyes closed" gives about +10 dB of alpha over "eyes open", and about +40 dB over "shorted inputs".
 
 ### Safety and ethics rules
 
@@ -1214,6 +1294,11 @@ The filters, bands, quality limits, threshold and model are **not** set here. Th
 | Stress app: the status line turns red ("EEG PROBLEM") | No data is arriving: check the USB cable. Everything recorded so far is saved, and `events.csv` notes `stream_stalled`. If the board restarted, the app starts the stream again by itself (`stream_restarted`). |
 | Stress app: `dropped_samples` events | The laptop didn't read fast enough. Close other heavy programs, plug the XIAO straight into the laptop (no hub), and keep the laptop out of power-saving mode. |
 | Stage 7: the Serial Monitor shows only `#` lines | Streaming hasn't started. Type `start` and press Enter (`stop` to end). |
+| Capture mode: "Capture mode needs more Python packages" | Activate the virtual environment and run `pip install -r python\requirements.txt` (Capture mode uses numpy, scipy and matplotlib). |
+| Capture mode: the button is greyed out | Choose an EEG source and tick **Laptop is unplugged** (no ID or consent needed). |
+| Capture mode: "Capture stopped: no EEG data is arriving" | The board stopped sending. Check the USB cable and that Stage 7 is running, then press Capture again. |
+| Capture mode: `WARNING: ... samples lost` | Samples went missing during that capture, so capture it again. Close other heavy programs. |
+| Capture mode: µV values look 5× too small or too big | The gain is wrong. Set `CHANNEL_AMP_GAINS` in `stress_task.py` (or `AMP_GAIN` in Stage 7) to the measured amp gain. |
 | Analysis: `No module named analysis` | Run it from the `python` folder: `cd python`, then `python -m analysis.run ...`. |
 | Analysis: `No module named 'numpy'` (or scipy, sklearn, matplotlib) | Activate the virtual environment and run `pip install -r python\requirements.txt` again. |
 | Analysis: `Data folder not found` | Check the name after `--data`. It is looked for in the current folder and in the project folder. |

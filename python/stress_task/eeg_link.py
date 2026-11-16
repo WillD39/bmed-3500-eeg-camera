@@ -15,6 +15,8 @@ What it does:
     "dropped_samples" event, and notices if the board restarted.
   - Has a SIMULATED board (fake EEG made on the laptop), so the whole app can
     be tested with no XIAO at all.
+  - For Capture mode: streams without recording a session, and collects
+    "the next N samples" of both channels on request (begin_capture).
 
 The experiment screens are in stress_task.py.
 """
@@ -32,6 +34,13 @@ from pathlib import Path
 
 # The name shown in the port list for "no board, fake EEG made on the laptop"
 SIMULATED_PORT = "Simulated (no board)"
+
+# The simulated board's signal modes (Capture mode): shown name -> mode
+SIM_MODES = {
+    "eyes open (normal)": "normal",
+    "eyes closed (strong alpha)": "eyes_closed",
+    "shorted inputs (noise only)": "shorted",
+}
 
 # What the stress-task app expects to talk to
 EXPECTED_FIRMWARE = "stage7_eeg_stream"
@@ -111,23 +120,37 @@ class _BandPass:
 
 class FakeEeg:
     """Realistic-ish EEG for two channels, in mV at the ADC pin (like the board):
-    1/f background noise + alpha (around 10 Hz) + beta (around 20 Hz).
+    1/f background noise + alpha (around 10 Hz) + beta (around 20 Hz), plus a
+    little amplifier noise and 60 Hz hum that are always there.
     With stress = True, alpha is halved and beta doubled (like the board's
-    "fake_stress on"). Same idea as the fake signal in Stage 7."""
+    "fake_stress on"). Same idea as the fake signal in Stage 7.
+
+    Capture mode can also pick a "mode" (see SIM_MODES):
+        normal       eyes open, as above
+        eyes_closed  alpha 3x bigger (what closing the eyes does to real EEG)
+        shorted      no EEG at all, only amplifier noise + hum: like the
+                     amp inputs connected together (a noise-floor test)"""
 
     BACKGROUND_UV = 10.0   # 1/f ("pink") background, uV RMS at the electrodes
     ALPHA_UV = 8.0         # alpha rhythm, uV RMS (relaxed)
     BETA_UV = 3.0          # beta activity, uV RMS (relaxed)
+    AMP_NOISE_UV = 0.5     # the amplifier's own noise, uV RMS (white, always there)
+    HUM_UV = 0.5           # 60 Hz mains pickup, uV amplitude (always there)
     STRESS_ALPHA = 0.5
     STRESS_BETA = 2.0
     ADC_NOISE_MV = 1.0
     DC_MV = (1670.0, 1655.0)
     TOTAL_GAIN = 1990.0 * 20000.0 / 30000.0  # amp gain x divider, like the board
+    # (background, alpha, beta) size factors for each mode
+    MODE_FACTORS = {"normal": (1.0, 1.0, 1.0), "eyes_closed": (1.0, 3.0, 1.0), "shorted": (0.0, 0.0, 0.0)}
 
     def __init__(self, sample_rate_hz: float = 250.0, seed: int | None = None):
         self.rng = random.Random(seed)
         self.stress = False
-        self.alpha_gain = self.beta_gain = 1.0
+        self.mode = "normal"
+        self.sample_rate_hz = sample_rate_hz
+        self.alpha_gain = self.beta_gain = self.background_gain = 1.0
+        self.hum_phase = 0.0
         self.channels = [self._new_channel(sample_rate_hz) for _ in range(2)]
         # Measure each part's size once, so it can be scaled to exactly the wanted RMS
         test = self._new_channel(sample_rate_hz)
@@ -155,15 +178,22 @@ class FakeEeg:
         return pink, ch["alpha"].process(self.rng.gauss(0.0, 1.0)), ch["beta"].process(self.rng.gauss(0.0, 1.0))
 
     def next_sample(self) -> tuple[float, float]:
-        # Move the alpha/beta sizes smoothly (about 0.2 s) toward their targets
-        self.alpha_gain += 0.02 * ((self.STRESS_ALPHA if self.stress else 1.0) - self.alpha_gain)
-        self.beta_gain += 0.02 * ((self.STRESS_BETA if self.stress else 1.0) - self.beta_gain)
+        # Move the sizes smoothly (about 0.2 s) toward their targets
+        background, alpha_mode, beta_mode = self.MODE_FACTORS.get(self.mode, (1.0, 1.0, 1.0))
+        alpha_target = alpha_mode * (self.STRESS_ALPHA if self.stress else 1.0)
+        beta_target = beta_mode * (self.STRESS_BETA if self.stress else 1.0)
+        self.background_gain += 0.02 * (background - self.background_gain)
+        self.alpha_gain += 0.02 * (alpha_target - self.alpha_gain)
+        self.beta_gain += 0.02 * (beta_target - self.beta_gain)
+        self.hum_phase = (self.hum_phase + 2.0 * math.pi * 60.0 / self.sample_rate_hz) % (2.0 * math.pi)
+        hum = self.HUM_UV * math.sin(self.hum_phase)
         out = []
         for i, ch in enumerate(self.channels):
             pink, alpha, beta = self._parts(ch)
-            uv = (self.BACKGROUND_UV * self.scales[0] * pink +
+            uv = (self.BACKGROUND_UV * self.background_gain * self.scales[0] * pink +
                   self.ALPHA_UV * self.alpha_gain * self.scales[1] * alpha +
-                  self.BETA_UV * self.beta_gain * self.scales[2] * beta)
+                  self.BETA_UV * self.beta_gain * self.scales[2] * beta +
+                  self.rng.gauss(0.0, self.AMP_NOISE_UV) + hum)
             mv = self.DC_MV[i] + uv * self.TOTAL_GAIN / 1000.0 + self.rng.gauss(0.0, self.ADC_NOISE_MV)
             out.append(min(max(mv, 0.0), 3100.0))
         return out[0], out[1]
@@ -206,6 +236,10 @@ class SimulatedBoard:
             elif command in ("fake_stress on", "fake_stress off"):
                 self.fake.stress = command.endswith("on")
                 self.pending.append(f"# fake_stress {'ON' if self.fake.stress else 'OFF'}\n".encode())
+            elif command.startswith("sim ") and command[4:] in FakeEeg.MODE_FACTORS:
+                # Simulator only (the real Stage 7 doesn't know this command)
+                self.fake.mode = command[4:]
+                self.pending.append(f"# simulated signal: {self.fake.mode}\n".encode())
 
     def readline(self) -> bytes:
         with self.lock:
@@ -297,6 +331,9 @@ class EegLink:
         self._last_rx_time = 0.0
         self._offset = 0                    # added to the board's index after a board restart
         self._stall_reported = False
+        self._streaming = False             # streaming WITHOUT recording (Capture mode)
+        self._capture: dict | None = None   # the capture being collected (Capture mode)
+        self._capture_lock = threading.Lock()
 
     # ------------------------------------------------------------------ setup
     def connect(self, timeout_s: float = 8.0):
@@ -359,6 +396,60 @@ class EegLink:
         self._recording = True
         self.send("start")  # the board starts again at sample_index 0
 
+    # ---------------------------------------------------- Capture mode
+    def start_stream(self):
+        """Starts the stream WITHOUT recording a session (Capture mode): the
+        samples only go to the live plot and to captures."""
+        self.last_data_time = time.perf_counter()
+        self._streaming = True
+        self.send("start")
+
+    def set_sim_mode(self, mode: str):
+        """Simulated board only: 'normal', 'eyes_closed' or 'shorted' (see SIM_MODES)."""
+        if self.simulated:
+            self.send(f"sim {mode}")
+
+    def begin_capture(self, n_samples: int):
+        """Collects the NEXT n_samples samples (both channels) in memory.
+        Check capture_progress(), then take_capture() when it is complete."""
+        with self._capture_lock:
+            self._capture = {"want": int(n_samples), "rows": [], "lost": 0, "restarted": False,
+                             "last": None, "t0": time.perf_counter()}
+
+    def capture_progress(self) -> tuple[int, int]:
+        """(samples collected so far, samples wanted). (0, 0) if no capture is running."""
+        with self._capture_lock:
+            if self._capture is None:
+                return 0, 0
+            return len(self._capture["rows"]), self._capture["want"]
+
+    def take_capture(self) -> dict | None:
+        """The finished capture, or None if it isn't complete yet:
+        {"rows": [(sample_index, seconds, ch1_mV, ch2_mV), ...], "lost": N, "restarted": bool}"""
+        with self._capture_lock:
+            cap = self._capture
+            if cap is None or len(cap["rows"]) < cap["want"]:
+                return None
+            self._capture = None
+            return {"rows": cap["rows"], "lost": cap["lost"], "restarted": cap["restarted"]}
+
+    def cancel_capture(self):
+        with self._capture_lock:
+            self._capture = None
+
+    def _add_to_capture(self, device_index: int, now: float, ch1: float, ch2: float):
+        with self._capture_lock:
+            cap = self._capture
+            if cap is None or len(cap["rows"]) >= cap["want"]:
+                return
+            if cap["last"] is not None:
+                if device_index > cap["last"] + 1:
+                    cap["lost"] += device_index - cap["last"] - 1  # a gap: samples were lost
+                elif device_index <= cap["last"]:
+                    cap["restarted"] = True                        # the board started counting again
+            cap["last"] = device_index
+            cap["rows"].append((device_index, now - cap["t0"], ch1, ch2))
+
     # ---------------------------------------------------------------- events
     def mark_event(self, event: str, details: str = "", index: int | None = None):
         """Writes one row to events.csv, stamped with the newest sample_index
@@ -389,7 +480,7 @@ class EegLink:
     # ------------------------------------------------------------ shut down
     def stop(self):
         """Stops the stream, finishes the files and closes the port."""
-        if self._recording:
+        if self._recording or self._streaming:
             self.send("stop")
             time.sleep(0.2)  # let the last lines arrive
         self.close()
@@ -399,6 +490,7 @@ class EegLink:
         if self._thread is not None and self._thread is not threading.current_thread():
             self._thread.join(timeout=2.0)
         self._recording = False
+        self._streaming = False
         with self._events_lock:
             for f in (self._eeg_file, self._events_file):
                 if f is not None:
@@ -418,7 +510,7 @@ class EegLink:
         return data[-int(seconds * self.sample_rate_hz):]
 
     def is_stalled(self) -> bool:
-        return self._recording and time.perf_counter() - self.last_data_time > STALL_SECONDS
+        return (self._recording or self._streaming) and time.perf_counter() - self.last_data_time > STALL_SECONDS
 
     # ------------------------------------------------- the background thread
     def _reader_loop(self):
@@ -465,8 +557,12 @@ class EegLink:
         now = time.perf_counter()
         self.samples_received += 1
         self.recent.append((ch1, ch2))
+        if self._capture is not None:
+            self._add_to_capture(device_index, now, ch1, ch2)
         if not self._recording:
             self.last_data_time = now
+            if self._stall_reported:
+                self._stall_reported = False
             return
 
         # Right after "start", skip any old lines still on their way from before
@@ -512,8 +608,8 @@ class EegLink:
             self._last_flush = now
 
     def _check_for_stall(self):
-        """No data for a while during the recording: note it once, and ask the
-        board to start again (it may have restarted, and then it waits for 'start')."""
+        """No data for a while during the recording (or Capture mode): note it once,
+        and ask the board to start again (it may have restarted, and then it waits for 'start')."""
         if self.is_stalled() and not self._stall_reported:
             self._stall_reported = True
             self.mark_event("stream_stalled", f"no data for {STALL_SECONDS:.0f} s")
