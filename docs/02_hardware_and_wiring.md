@@ -20,7 +20,7 @@ no person connected**.
 | Part | What it does |
 |---|---|
 | **Electrodes** | Fp1 (forehead, above the left eye) and Fp2 (above the right eye), plus a reference and a ground electrode placed where the amp design says (often an earlobe or the bone behind the ear) |
-| **Amp boards** (2) | One per channel. Each amplifies the tiny difference between its electrode and the reference. The design gain is **1990×**, set by the **"Inst Amp Gain" potentiometer**. Bench tests suggested the pot was nearer **380×**, so measure it: see "Open items" in [08](08_testing_guide.md#open-items). Each board's analog filter rolls off slowly (about 10 dB per decade). |
+| **Amp boards** (2) | One per channel (Ty's analog front end). Each amplifies the tiny difference between its electrode and the reference: an **AD623** instrumentation amp (gain 1 + 100 kΩ / R3, R3 = 500 Ω + the 10 kΩ **"Inst Amp Gain" potentiometer**, so 10.5–201×), then a **TLC2272** stage (gain −100), with a high-pass at **~0.48 Hz**, a low-pass at **~40.2 Hz** and a **2.5 V** bias (the output's resting level). Total gain: ~1050–20100× depending on the pot, possibly different per board. `AMP_GAIN` holds a placeholder (1990; earlier bench tests suggested ~380), so **measure it with the app's Calibration mode** ([04](04_stress_app.md#calibration-mode-amp-gain)). The filters roll off gently; Calibration mode's frequency response measures them. |
 | **Voltage dividers** (2) | 10 kΩ + 20 kΩ per channel. They scale the amp's 0–5 V output down to the ADC's 0–3.1 V range. |
 | **XIAO ESP32S3 Sense** | The microcontroller with camera and microSD slot (the "Sense" expansion board, pressed onto the XIAO) |
 | **microSD card** | FAT32, 32 GB or smaller works best. Stages 5 and 8 save photos and logs to it; both also run without one. |
@@ -72,8 +72,20 @@ Each amp output goes to its own pin through its own divider:
   ~1670 mV middle level.
 - All these numbers are in **one file**: `include/hardware_config.h`. If you
   measure a different gain, change `AMP_GAIN` there and re-upload the program
-  you use. The laptop app can also use a separate gain per channel:
-  `CHANNEL_AMP_GAINS` in `python/stress_task/app_settings.py`.
+  you use. The laptop app can also use a separate gain per channel: the gains
+  Calibration mode saved (`python/stress_task/calibration.json`), or
+  `CHANNEL_AMP_GAINS` in `python/stress_task/app_settings.py`, which wins.
+- **Which units the board sends:** Stage 7 streams **mV at the ADC pin** (after
+  the divider and the board's 80 Hz digital anti-aliasing filter, DC included).
+  AFE (amp board) output mV = ADC mV ÷ 0.667. µV at the electrodes = ADC mV ×
+  1000 / (`AMP_GAIN` × 0.667). `AMP_GAIN` is electrode → amp board output,
+  **before** the divider, and that is what Calibration mode measures.
+
+**Measuring the gain (Calibration mode):** with **no person connected**, a
+function generator feeds the amp inputs through a 100 kΩ / 100 Ω attenuator
+(÷ ~1001, so 1 Vpp becomes ~1 mVpp, EEG-sized). The app fits a sine at the
+known frequency to what the board streams, undoes the divider, and divides the
+output Vpp by the input Vpp. Details: [04](04_stress_app.md#calibration-mode-amp-gain).
 
 ## XIAO pins used
 

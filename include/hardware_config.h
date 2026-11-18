@@ -120,6 +120,11 @@ const float DIVIDER_RATIO = DIVIDER_R_BOTTOM_OHMS / (DIVIDER_R_TOP_OHMS + DIVIDE
 // features don't depend on it, but every microvolt number and the "poor
 // signal" limits do. (The laptop app can also use a separate gain per
 // channel: CHANNEL_AMP_GAINS in python/stress_task/app_settings.py.)
+// It is the gain from the electrodes to the amp board's OUTPUT, before the
+// divider below. 1990 is a placeholder: measure it with the stress app's
+// Calibration mode (function generator + attenuator, no person connected).
+// Its "Save gains" button prints the line to paste here (one value for both
+// channels: the average of the two boards). Then rebuild and re-upload.
 const float AMP_GAIN = 1990.0;
 
 // Total analog gain from the electrodes to the ADC pin. Used to turn millivolts

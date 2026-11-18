@@ -13,8 +13,11 @@ data/
 # (they list participant IDs and per-section results)
 data_synthetic/
 analysis_results/
-# Capture mode recordings (signal tests from the stress-task app)
+# Capture mode recordings (signal tests from the stress-task app), including
+# Calibration mode's sessions (data_captures/calibration/)
 data_captures/
+# The amp gains measured on THIS bench by Calibration mode ("Save gains")
+python/stress_task/calibration.json
 
 # Python
 python/.venv/

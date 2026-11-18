@@ -31,6 +31,11 @@ CAPTURE MODE (the other button on the start screen) is for testing the
 signal, not for the study: short labelled recordings ("eyes closed",
 "off-head shorted", ...) with band powers and time-domain features, saved in
 data_captures/<date>_<time>/. See capture_mode.py.
+
+CALIBRATION MODE (the third button) measures each channel's amp gain with a
+function generator and a resistor attenuator (NO person connected), saved in
+data_captures/calibration/<date>_<time>/; "Save gains" writes calibration.json.
+See calibration_mode.py.
 """
 
 from __future__ import annotations
@@ -65,6 +70,11 @@ from app_settings import (  # noqa: E402
     PRACTICE_TIME_LIMIT_S, DEFAULT_RT_S, FEEDBACK_S, DIFFICULTY, FAKE_AVERAGE_MIN_PCT, FAKE_AVERAGE_MARGIN_PCT,
     PLOT_SECONDS, SHOW_OPERATOR_STATUS, DEBRIEF_TEXT, DATA_FOLDER,
     CHANNEL_AMP_GAINS, CAPTURE_DEFAULT_SECONDS, CAPTURE_LABELS, CAPTURE_FOLDER,
+    CLIP_LOW_MV, CLIP_HIGH_MV,
+    CALIBRATION_SECONDS, CALIBRATION_SETTLE_S, CALIBRATION_MIN_CYCLES, CALIBRATION_DEFAULT_HZ,
+    CALIBRATION_REFERENCE_HZ, CALIBRATION_SWEEP_HZ, CALIBRATION_R_TOP_OHMS, CALIBRATION_R_BOTTOM_OHMS,
+    CALIBRATION_AFE_BIAS_MV, CALIBRATION_FREQUENCY_TOLERANCE, CALIBRATION_RATE_TOLERANCE,
+    CALIBRATION_FOLDER, CALIBRATION_FILE, calibrated_amp_gains, resolve_channel_amp_gains,
 )
 
 # ---- Colors and fonts ----
@@ -159,6 +169,7 @@ class StressTaskApp:
         self._connect_result: str | None = None
         self._when_connected = None
         self.capture_mode = None       # the CaptureMode screen, while it is open
+        self.calibration_mode = None   # the CalibrationMode screen, while it is open
 
         self._update_status_line()
         self.show_start_screen()
@@ -274,11 +285,16 @@ class StressTaskApp:
         self.capture_button = tk.Button(buttons, text="Capture mode (signal tests)", font=(FONT, 12), width=24,
                                         command=self._on_capture_clicked)
         self.capture_button.pack(side="left", padx=8)
+        self.calibration_button = tk.Button(buttons, text="Calibration (amp gain)", font=(FONT, 12), width=20,
+                                            command=self._on_calibration_clicked)
+        self.calibration_button.pack(side="left", padx=8)
         self.primary_button = self.start_button
         self.start_message = self.label(frame, "", 11, MUTED)
         self.label(frame, "Capture mode records short labelled tests (noise floor, eyes open/closed, ...) "
-                          "instead of a study session. It needs only the EEG source and the battery item.",
-                   10, MUTED, wrap=700, pady=(0, 4))
+                          "instead of a study session. It needs only the EEG source and the battery item. "
+                          "Calibration measures each channel's amp gain with a function generator: NO person "
+                          "connected (it needs only the EEG source).",
+                   10, MUTED, wrap=760, pady=(0, 4))
 
         for var in (self.pid_var, self.port_var, self.fake_var, self.battery_var, self.consent_var):
             var.trace_add("write", lambda *args: self._update_start_button())
@@ -318,6 +334,9 @@ class StressTaskApp:
         problem = self._start_problem()
         self.start_button.config(state="disabled" if problem else "normal")
         self.capture_button.config(state="disabled" if self._capture_problem() else "normal")
+        # Calibration: only the source. Nobody may be connected (the generator is
+        # mains-powered), which the calibration screen makes the operator confirm.
+        self.calibration_button.config(state="normal" if self.port_var.get() else "disabled")
         self.start_message.config(text=problem, fg=MUTED)
 
     def _on_start_clicked(self):
@@ -330,10 +349,16 @@ class StressTaskApp:
             return
         self._connect(self._begin_capture_mode)
 
+    def _on_calibration_clicked(self):
+        if not self.port_var.get():
+            return
+        self._connect(self._begin_calibration_mode)
+
     def _connect(self, when_connected):
         """Connects to the board in the background, then calls when_connected()."""
         self.start_button.config(state="disabled")
         self.capture_button.config(state="disabled")
+        self.calibration_button.config(state="disabled")
         self.start_message.config(text="Connecting to the EEG board...", fg=MUTED)
         choice = self.port_var.get()
         port = None if choice == SIMULATED_PORT else self._ports.get(choice)
@@ -366,13 +391,19 @@ class StressTaskApp:
     #                 CAPTURE MODE (signal tests, see capture_mode.py)
     # =========================================================================
     def channel_gains(self) -> tuple[list[float], float]:
-        """([amp gain CH1, amp gain CH2], divider ratio): CHANNEL_AMP_GAINS where
-        set, otherwise the gain the board reports."""
+        """([amp gain CH1, amp gain CH2], divider ratio). Per channel, first match:
+        CHANNEL_AMP_GAINS (app_settings.py), the gain Calibration mode saved
+        (calibration.json), the gain the board reports (AMP_GAIN)."""
+        gains = [gain for gain, _ in self.channel_gain_sources()]
+        info = self.link.info if self.link else {}
+        divider = float(info.get("divider_ratio") or 2.0 / 3.0)
+        return gains, divider
+
+    def channel_gain_sources(self) -> tuple:
+        """((gain CH1, where it came from), (gain CH2, where it came from))"""
         info = self.link.info if self.link else {}
         board_gain = float(info.get("amp_gain") or 1990.0)
-        divider = float(info.get("divider_ratio") or 2.0 / 3.0)
-        gains = [float(g) if g else board_gain for g in CHANNEL_AMP_GAINS]
-        return gains, divider
+        return resolve_channel_amp_gains(CHANNEL_AMP_GAINS, calibrated_amp_gains(CALIBRATION_FILE), board_gain)
 
     def _begin_capture_mode(self):
         try:
@@ -395,6 +426,41 @@ class StressTaskApp:
             self.link.stop()
             self.link = None
         self.capture_mode = None
+        self.show_start_screen()
+
+    # =========================================================================
+    #           CALIBRATION MODE (amp gain, see calibration_mode.py)
+    # =========================================================================
+    def _begin_calibration_mode(self):
+        try:
+            from calibration_mode import CalibrationMode  # needs numpy and matplotlib
+        except ImportError as exc:
+            self.start_message.config(text=f"Calibration mode needs more Python packages ({exc}). Run:  "
+                                           "pip install -r python\\requirements.txt", fg=RED)
+            self.link.close()
+            self.link = None
+            self._update_start_button()
+            return
+        info = self.link.info
+        settings = {
+            "seconds": CALIBRATION_SECONDS, "settle_s": CALIBRATION_SETTLE_S, "min_cycles": CALIBRATION_MIN_CYCLES,
+            "default_hz": CALIBRATION_DEFAULT_HZ, "reference_hz": CALIBRATION_REFERENCE_HZ,
+            "sweep_hz": CALIBRATION_SWEEP_HZ, "r_top_ohms": CALIBRATION_R_TOP_OHMS,
+            "r_bottom_ohms": CALIBRATION_R_BOTTOM_OHMS, "bias_mv": CALIBRATION_AFE_BIAS_MV,
+            "frequency_tolerance": CALIBRATION_FREQUENCY_TOLERANCE, "rate_tolerance": CALIBRATION_RATE_TOLERANCE,
+            "clip_low_mv": CLIP_LOW_MV, "clip_high_mv": CLIP_HIGH_MV,
+            "folder": CALIBRATION_FOLDER, "calibration_file": CALIBRATION_FILE,
+        }
+        self.link.start_stream()  # data for the plot and the measurements, but no session recording
+        self.calibration_mode = CalibrationMode(self, self.link, float(info.get("divider_ratio") or 2.0 / 3.0),
+                                                float(info.get("amp_gain") or 1990.0), settings)
+
+    def leave_calibration_mode(self):
+        """Back to the start screen (called by Calibration mode's Back button)."""
+        if self.link is not None:
+            self.link.stop()
+            self.link = None
+        self.calibration_mode = None
         self.show_start_screen()
 
     def _begin_session(self):
@@ -873,7 +939,10 @@ class StressTaskApp:
             "amp_gain": info.get("amp_gain"),
             "divider_ratio": info.get("divider_ratio"),
             "total_gain": info.get("total_gain"),
-            "channel_amp_gains": list(CHANNEL_AMP_GAINS),  # the app setting (None = the board's amp_gain)
+            # The per-channel gains the app uses (CHANNEL_AMP_GAINS, else calibration.json, else
+            # the board's amp_gain) and where each came from. (The analysis uses amp_gain for now.)
+            "channel_amp_gains": [gain for gain, _ in self.channel_gain_sources()],
+            "channel_amp_gains_source": [source for _, source in self.channel_gain_sources()],
             "units": info.get("units"),
             "channels": {"ch1": info.get("ch1_electrode", "Fp1"), "ch2": info.get("ch2_electrode", "Fp2")},
             "firmware": info,

@@ -44,7 +44,7 @@ must never break the existing behavior by accident.
   `selftest`.
 - **Run the checks before committing:**
   `python python/run_all_checks.py --firmware` must end with
-  `ALL 11 CHECKS PASSED`. For a refactor that should not change behavior,
+  `ALL 13 CHECKS PASSED`. For a refactor that should not change behavior,
   also compare the compiled firmware with the previous build (RAM/Flash bytes
   equal, same symbols and code).
 - **Keep existing code comments**, and add plain-language comments where code

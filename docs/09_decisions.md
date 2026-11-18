@@ -53,6 +53,17 @@ log lines in a queue and the camera task writes them after each photo.
 missing, so the laptop and the analysis can see the gap instead of silently
 stitching the signal together. Sections with gaps are rejected.
 
+### Amp gain calibration: a sine fit at the known frequency
+**Why:** the gain pot makes each board's gain unknown, and every µV number
+depends on it. A function generator through a ~1/1001 attenuator gives an
+EEG-sized input we know exactly (scope + resistor values). Fitting a sine of
+the **known** frequency (sine + cosine + offset, least squares) measures its
+size even with noise and hum on top, far more steadily than peak-to-peak or an
+FFT bin, and gives the DC level and the noise as by-products. The first 2 s
+are thrown away (the 0.48 Hz high-pass settles), clipped measurements give no
+gain at all, and the gain is saved at 10 Hz, the flat middle of the band.
+No person may be connected: the generator is mains-powered.
+
 ### Streaming text over USB (Stage 7) instead of recording on the SD card
 **Why:** the laptop runs the experiment, so it can stamp every event with the
 exact sample it happened at; the text is easy to check by eye; and no SD card

@@ -22,7 +22,7 @@ Every setting you might change: **where** it is, its **current value**, what it
 
 | Setting | Value | What it does | Safe range | If it's wrong |
 |---|---|---|---|---|
-| `AMP_GAIN` | 1990.0 | Gain of one amp board (electrode → amp output). **Measure it** (see [08](08_testing_guide.md#open-items)). | the measured value (design 1990; bench tests suggested ~380) | Every µV number is off by the same factor: noise test, Capture mode, the analysis' and Stage 8's rejection limits (blinks/flat/60 Hz). The stress features themselves don't change. |
+| `AMP_GAIN` | 1990.0 | Gain of one amp board (electrode → amp output, before the divider). **Measure it** with the app's Calibration mode ([04](04_stress_app.md#calibration-mode-amp-gain)); "Save gains" prints the line to paste. One value for both channels. | the measured value (placeholder 1990; Ty's pot allows ~1050–20100; earlier bench tests suggested ~380) | Every µV number is off by the same factor: noise test, Capture mode, the analysis' and Stage 8's rejection limits (blinks/flat/60 Hz). The stress features themselves don't change. |
 | `DIVIDER_R_TOP_OHMS`, `DIVIDER_R_BOTTOM_OHMS` | 10000, 20000 | The divider resistors (amp → pin, pin → GND). `DIVIDER_RATIO` and `TOTAL_GAIN` are computed from them. | the real resistor values | µV numbers off; with swapped resistors the signal sits at 0.83 V and clips sooner. |
 | `EEG_CH1_PIN`, `EEG_CH2_PIN` | `A0`, `A1` | The pins of channel 1 (Fp1) and 2 (Fp2) | ADC1 pins only (A0–A5 = GPIO 1–6) | No signal (flat line), or WiFi interferes (ADC2 pins). |
 | `CH1_ELECTRODE_NAME`, `CH2_ELECTRODE_NAME` | `"Fp1"`, `"Fp2"` | Names Stage 7 reports to the app (in `meta.json`) | any short text | Only labels. |
@@ -136,7 +136,7 @@ change it through `python/analysis/settings.py` (below).
 | `PLOT_SECONDS`, `SHOW_OPERATOR_STATUS` | 5, true | Signal-check plot length; grey status line | - | - |
 | `DEBRIEF_TEXT` | (text) | The debrief on the end screen | as approved by your ethics review | - |
 | `DATA_FOLDER` | `<project>/data` | Where sessions are saved | must stay git-ignored | Participant data could be committed. |
-| `CHANNEL_AMP_GAINS` | `(None, None)` | Measured amp gain per channel for Capture mode's µV (`None` = the board's `AMP_GAIN`); saved in session `meta.json` | the measured gains | Capture-mode µV numbers off. (The analysis and Stage 8 use the board's single gain.) |
+| `CHANNEL_AMP_GAINS` | `(None, None)` | Manual amp gain per channel for the app's µV. Per channel, the app uses: this value if not `None` → else the gain Calibration mode saved in `calibration.json` → else the board's `AMP_GAIN`. The gains used and their source go into session `meta.json`. | `None` (use the calibration), or a measured gain | Capture-mode µV numbers off. (The analysis and Stage 8 use the board's single `AMP_GAIN`.) |
 | `STALL_SECONDS`, `FLUSH_EVERY_SECONDS`, `RECENT_SECONDS` | 2.0, 0.5, 10 | "No data" alarm; how often `eeg.csv` is flushed; plot memory | leave | - |
 | `QUALITY_SECONDS` | 2.0 | Signal-check flags look at the last 2 s | 1–5 | - |
 | `CLIP_LOW_MV`, `CLIP_HIGH_MV` | 100, 3000 | CLIPPING flag (mV at the ADC) | as Stage 6 | - |
@@ -149,6 +149,18 @@ change it through `python/analysis/settings.py` (below).
 | `CAPTURE_FOLDER` | `<project>/data_captures` | Where captures are saved | must stay git-ignored | - |
 | `CAPTURE_BANDS` | delta 1–4, theta 4–8, alpha 8–13, beta 13–30, gamma 30–40 | Capture mode's bands | inside 1–40 Hz (the filter) | Bands above 40 Hz read only filter leftovers. |
 | `CAPTURE_FILTER_WARMUP_S` | 1.0 | Extra second recorded and left out | 1–2 | 0: peak-to-peak inflated by the filter's start-up. |
+| `CALIBRATION_SECONDS` | 10 | Calibration mode: recording length of one measurement (editable on screen) | 5–60 | Short: fewer cycles, noisier gain at low frequencies. |
+| `CALIBRATION_SETTLE_S` | 2 | Calibration mode: first seconds thrown away (the amp's 0.48 Hz high-pass settles after a change) | 2–5 (must stay below the recording length) | 0: the start-up step distorts the fit, gain off at low frequencies. |
+| `CALIBRATION_MIN_CYCLES` | 5 | Low frequencies record longer: at least this many cycles after the settle time (0.2 Hz → 27 s) | 3–10 | Too few cycles: the fit can't separate the sine from drift. |
+| `CALIBRATION_DEFAULT_HZ` | 10.0 | The test frequency the screen starts with | any in the sweep | - |
+| `CALIBRATION_REFERENCE_HZ` | 10.0 | "Save gains" uses the measurements at this frequency (median); the frequency response's −3 dB line is relative to it | 5–20 (the flat middle of the band) | Near a cutoff: the saved gain is too low for most EEG frequencies. |
+| `CALIBRATION_SWEEP_HZ` | 0.2, 0.5, 1, 2, 5, 10, 20, 30, 40, 50, 60, 80 | The suggested sweep (frequency list and hint on screen) | below 125 Hz (half the sample rate) | Above 125 Hz the signal folds to a different frequency. |
+| `CALIBRATION_R_TOP_OHMS`, `CALIBRATION_R_BOTTOM_OHMS` | 100000, 100 | Default attenuator resistors (generator → amp input → ground); editable on screen | the measured resistor values | The input µVpp, and so the gain, are off by the same factor. |
+| `CALIBRATION_AFE_BIAS_MV` | 2500.0 | The amp output's resting level; the DC offset is reported against it | the real bias (2.5 V) | Only the "DC − 2.5 V" column is off. |
+| `CALIBRATION_FREQUENCY_TOLERANCE` | 0.01 | Warn if a frequency within ±3% fits >1% better (the generator isn't at the typed frequency) | 0.005–0.05 | Too small: false warnings from noise. |
+| `CALIBRATION_RATE_TOLERANCE` | 0.02 | Warn if the measured sample rate is >2% off 250/s | 0.01–0.05 | - |
+| `CALIBRATION_FOLDER` | `<project>/data_captures/calibration` | Where calibration sessions are saved | must stay git-ignored | - |
+| `CALIBRATION_FILE` | `python/stress_task/calibration.json` | The gains "Save gains" stores (git-ignored: it belongs to your bench, not the repo) | must stay git-ignored | - |
 
 `TIME_DOMAIN_FEATURES` (RMS, peak-to-peak, variance, zero crossings, Hjorth
 mobility and complexity) is a list of functions at the top of
@@ -157,7 +169,11 @@ mobility and complexity) is a list of functions at the top of
 **The simulated board's fake signal** (test data, not a study setting): the
 `FakeEeg` class in `eeg_link.py`: `BACKGROUND_UV` 10, `ALPHA_UV` 8, `BETA_UV` 3,
 `AMP_NOISE_UV` 0.5, `HUM_UV` 0.5, `STRESS_ALPHA` 0.5, `STRESS_BETA` 2.0,
-`MODE_FACTORS` (eyes closed: alpha × 3; shorted: no EEG).
+`MODE_FACTORS` (eyes closed: alpha × 3; shorted: no EEG). For Calibration mode:
+`CAL_GAINS` (1000, 1200: the simulated amp boards' mid-band gains),
+`CAL_HPF_HZ` 0.48, `CAL_LPF_HZ` 40.2, `CAL_BIAS_MV` 2500, `CAL_DIVIDER` 2/3,
+`CAL_NOISE_MV` 2.0, `CAL_HUM_MV` 0.5, `CAL_AFE_MAX_MV` 5000, and the board's 80 Hz
+anti-aliasing filter (`BOARD_AA_HZ`, `BOARD_AA_ORDER`).
 
 ## The analysis and the model: `python/analysis/settings.py`
 

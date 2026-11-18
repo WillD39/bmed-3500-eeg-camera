@@ -119,7 +119,8 @@ sampling, gain). All are listed in [07_settings_guide.md](07_settings_guide.md).
 
 ## env:stream (Stage 7): EEG to the laptop
 
-Streams both channels to the stress-study app (and its Capture mode). It
+Streams both channels to the stress-study app (and its Capture and Calibration
+modes). It
 samples exactly like Stage 6 and does no filtering after the anti-aliasing
 low-pass, so the laptop gets the raw signal. No camera, SD card or WiFi.
 

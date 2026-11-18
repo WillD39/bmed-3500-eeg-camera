@@ -7,6 +7,8 @@ other files only use these names:
     eeg_link.py          the board link (signal-check limits, timing)
     capture_mode.py /
     capture_features.py  Capture mode (labels, duration, bands, warm-up)
+    calibration_mode.py /
+    calibration_math.py  Calibration mode (duration, settle time, attenuator, sweep)
 
 docs/07_settings_guide.md lists every setting with its safe range and what
 breaks if it is wrong. Keep that file up to date when you change one.
@@ -19,6 +21,7 @@ Not here on purpose:
   * screen colors and fonts: the top of each screen file
 """
 
+import json
 from pathlib import Path
 
 PROJECT_FOLDER = Path(__file__).resolve().parents[2]  # the BMED3500_Project folder
@@ -72,11 +75,13 @@ DATA_FOLDER = PROJECT_FOLDER / "data"
 #                                   GAINS
 # =============================================================================
 # ---- Amp gain of each channel (electrodes -> amp output, before the voltage divider) ----
-# None = use the gain the board reports (AMP_GAIN in include/hardware_config.h,
-# sent by Stage 7). If you measured your two amp boards, put their gains here,
-# e.g. (382.0, 377.0): Capture mode then shows µV at the electrodes with each
-# channel's own gain, and sessions save these numbers in meta.json
-# ("channel_amp_gains"). (The analysis and Stage 8 use the board's single gain.)
+# Which gain the app uses for each channel, first match wins:
+#   1. CHANNEL_AMP_GAINS below, if that channel's entry is not None (a manual override)
+#   2. the gain Calibration mode saved in CALIBRATION_FILE ("Save gains")
+#   3. the gain the board reports (AMP_GAIN in include/hardware_config.h, sent by Stage 7)
+# Capture mode uses them for µV at the electrodes, and sessions save them in
+# meta.json ("channel_amp_gains"). (The analysis and Stage 8 still use the
+# board's single AMP_GAIN.) Normally leave this at (None, None) and calibrate.
 CHANNEL_AMP_GAINS = (None, None)
 
 # =============================================================================
@@ -121,3 +126,52 @@ CAPTURE_FILTER_WARMUP_S = 1.0
 
 # (The time-domain features - RMS, peak-to-peak, ... - are a list of functions,
 #  so they are in capture_features.py: TIME_DOMAIN_FEATURES.)
+
+# =============================================================================
+#            CALIBRATION MODE (calibration_mode.py, calibration_math.py)
+# =============================================================================
+# Measures each channel's amp gain: function generator -> resistor attenuator
+# -> one channel's amp board, with NO person connected. docs/04_stress_app.md.
+CALIBRATION_SECONDS = 10           # recording length of one measurement
+CALIBRATION_SETTLE_S = 2           # the first 2 s are thrown away: the AFE's 0.48 Hz high-pass settles
+CALIBRATION_MIN_CYCLES = 5         # low frequencies record longer: at least 5 cycles after the settle time
+CALIBRATION_DEFAULT_HZ = 10.0      # the test frequency the screen starts with
+CALIBRATION_REFERENCE_HZ = 10.0    # "Save gains" uses the measurements at this frequency (median),
+                                   # and the frequency response's -3 dB line is relative to it
+CALIBRATION_SWEEP_HZ = (0.2, 0.5, 1, 2, 5, 10, 20, 30, 40, 50, 60, 80)  # the suggested sweep
+CALIBRATION_R_TOP_OHMS = 100000.0  # attenuator: generator -> AFE input (default; editable on screen)
+CALIBRATION_R_BOTTOM_OHMS = 100.0  # attenuator: AFE input -> generator ground (default; editable)
+CALIBRATION_AFE_BIAS_MV = 2500.0   # the AFE output's resting level; the DC offset is reported against it
+CALIBRATION_FREQUENCY_TOLERANCE = 0.01  # warn if a nearby frequency fits >1% better (wrong frequency typed)
+CALIBRATION_RATE_TOLERANCE = 0.02       # warn if the measured sample rate is >2% off the board's 250/s
+# (Clipping uses CLIP_LOW_MV / CLIP_HIGH_MV above: any analysed reading at or beyond them.)
+CALIBRATION_FOLDER = PROJECT_FOLDER / "data_captures" / "calibration"   # sessions (git-ignored)
+CALIBRATION_FILE = Path(__file__).resolve().parent / "calibration.json"  # the saved gains (git-ignored)
+
+
+def calibrated_amp_gains(path: Path | None = None) -> tuple:
+    """The per-channel gains Calibration mode saved ("Save gains"), as
+    (CH1, CH2); None for a channel that was never calibrated."""
+    try:
+        data = json.loads(Path(path or CALIBRATION_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return (None, None)
+    gains = []
+    for key in ("ch1_amp_gain", "ch2_amp_gain"):
+        value = data.get(key)
+        gains.append(float(value) if isinstance(value, (int, float)) and value > 0 else None)
+    return tuple(gains)
+
+
+def resolve_channel_amp_gains(manual=CHANNEL_AMP_GAINS, calibrated=(None, None), board_gain=None) -> tuple:
+    """Per channel: (gain, where it came from), using the order described at
+    CHANNEL_AMP_GAINS: manual setting, then calibration.json, then the board."""
+    out = []
+    for manual_gain, calibrated_gain in zip(manual, calibrated):
+        if manual_gain:
+            out.append((float(manual_gain), "app_settings.CHANNEL_AMP_GAINS"))
+        elif calibrated_gain:
+            out.append((float(calibrated_gain), "calibration.json"))
+        else:
+            out.append((float(board_gain) if board_gain else None, "board AMP_GAIN"))
+    return tuple(out)

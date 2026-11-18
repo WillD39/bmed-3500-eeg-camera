@@ -5,6 +5,8 @@
 | **ADC** | Analog-to-digital converter: turns the voltage on a pin into a number. Here it reads 0–3.1 V as millivolts. |
 | **Aliasing (folding)** | A frequency above half the sampling rate shows up as a false lower one (at 250/s, 240 Hz looks like 10 Hz). |
 | **Anti-aliasing filter** | A low-pass applied *before* lowering the sample rate, so nothing can fold. Ours: 80 Hz, order 8, at 2000 samples/s. |
+| **AFE (analog front end)** | The amp boards: everything analog between the electrodes and the divider (instrumentation amp, gain stage, filters, 2.5 V bias). |
+| **Attenuator** | Two resistors that make a signal much smaller. Calibration mode's: 100 kΩ over 100 Ω, so the amp input gets 100 / 100100 ≈ 1/1001 of the generator's voltage (1 Vpp → ~999 µVpp). |
 | **Alpha, beta, theta, delta, gamma** | EEG frequency bands. Delta 1–4 Hz (sleep, movement), theta 4–8 (drowsiness, effort), alpha 8–13 (relaxed, eyes closed), beta 13–30 (alert, active thinking), gamma 30–40 (often muscle at the forehead). |
 | **AUC** | Area under the ROC curve: 0.5 = guessing, 1.0 = perfect, at every possible threshold. |
 | **Band power** | How much of the signal is in a frequency band (µV²). **Relative** band power = band ÷ total 1–40 Hz (a share 0–1). |
@@ -12,6 +14,7 @@
 | **Biquad** | A small 2nd-order digital filter step; bigger filters are chains of biquads. |
 | **BOOT / RESET buttons** | On the XIAO. BOOT (GPIO 0) is a manual trigger in the camera programs; holding it during a reset enters download mode. RESET restarts the program. |
 | **Butterworth filter** | A filter that is as flat as possible in its pass band. The **order** sets how steep its edges are (20 dB per decade per order). |
+| **Calibration (amp gain)** | Measuring the real gain with a known input: a function generator through an attenuator, no person connected. The app's Calibration mode. |
 | **Clipping** | The signal hits the top or bottom of the ADC range and the true value is lost. |
 | **COM port** | The name Windows gives the XIAO's USB serial connection (e.g. COM3). Only one program can use it at a time. |
 | **Cooldown** | After a camera event, new triggers are ignored for 10 s. |
@@ -26,7 +29,9 @@
 | **Feature** | A number computed from a section that the model uses. Ours: log(relative band power / baseline median) for theta, alpha and beta on Fp1 and Fp2 = 6 features. |
 | **FFT** | Fast Fourier Transform: splits a signal into its frequencies. |
 | **FreeRTOS, task, queue** | The ESP32's multitasking system. A **task** is a program part that runs on its own; a **queue** is a safe "mailbox" between tasks. |
-| **Gain** | How much the amp multiplies the signal. Total gain = `AMP_GAIN` × divider ratio ≈ 1327. |
+| **Frequency response** | The gain at each frequency. Plotted in dB against frequency on a log axis; the **−3 dB cutoffs** are where the gain falls to 0.71× (half the power) of the middle-band gain (here: of the 10 Hz gain). |
+| **Gain** | How much the amp multiplies the signal. Total gain = `AMP_GAIN` × divider ratio ≈ 1327. `AMP_GAIN` alone = electrode → amp board output (before the divider); Calibration mode measures it. |
+| **Function generator** | Bench instrument that makes a clean sine of a set frequency and amplitude. Mains-powered: never connected while a person is. |
 | **Hann window** | A smooth taper applied to each piece before the FFT so the cut edges don't smear the spectrum. |
 | **Hjorth mobility / complexity** | Time-domain measures: mobility ≈ the signal's mean frequency (per sample); complexity = 1.0 for a pure sine, higher for a mix of frequencies. |
 | **Label** | The answer the model learns: 0 = lower stress, 1 = higher stress (from the condition, or the rating). |
@@ -37,6 +42,7 @@
 | **NVS** | A small storage area in the ESP32's flash that survives restarts (the saved mode, the boot counter). |
 | **Oversampling** | Reading the ADC faster than needed (×8), filtering, then keeping every 8th value. |
 | **Peak-to-peak** | Highest value minus lowest value. |
+| **Vpp / µVpp / mVpp** | A sine's peak-to-peak size in volts / microvolts / millivolts (twice its amplitude). Calibration mode's gain = output Vpp ÷ input Vpp. |
 | **Poor signal** | Stage 8's message when a section fails a quality check; no prediction is made. |
 | **Probability (p)** | The model's output: how likely the last 4 s are "higher stress". |
 | **PSRAM** | The XIAO's 8 MB of extra RAM; holds the photo ring buffer. |
@@ -49,6 +55,7 @@
 | **Section** | A 4-second piece of EEG (1000 samples per channel), the unit everything is computed on. |
 | **selftest** | Stage 8's command that runs the board's math on the test vector and compares with Python. |
 | **Sensitivity / specificity** | Share of higher-stress sections caught / share of lower-stress sections left alone. |
+| **Sine fit (least squares)** | Finding the sine of a known frequency that best matches the samples: a × sin + b × cos + offset. Gives the amplitude (√(a² + b²)), the DC level, and what's left over (the noise). Works even when the noise is large. |
 | **Serial Monitor** | VS Code's text window to the board (the plug icon in the PlatformIO bar). |
 | **SNR** | Signal-to-noise ratio: in Capture mode, a label's band power over the noise reference's, in dB. |
 | **StandardScaler** | Shifts and scales each feature to average 0 and spread 1, so the model treats them fairly. |

@@ -3,8 +3,8 @@ run_all_checks.py - runs every software check of the project and prints one
 PASS/FAIL line per check. No board needed.
 
 Run it from the project folder, with the virtual environment active:
-    python python/run_all_checks.py              all Python checks (about 4 minutes)
-    python python/run_all_checks.py --no-gui     skip the 3 checks that open (hidden) windows
+    python python/run_all_checks.py              all Python checks (about 5 minutes)
+    python python/run_all_checks.py --no-gui     skip the 4 checks that open (hidden) windows
     python python/run_all_checks.py --firmware   ALSO build all four firmware programs (+ ~3 minutes)
     python python/run_all_checks.py --verbose    show every check's full output
 
@@ -13,14 +13,18 @@ The checks (each is a normal script you can also run by itself):
   check_firmware            Stage 8's live detector simulated with the board's fake signal
                             (+ Stage 8's real C++ code, if a C++ compiler is installed)
   capture_self_check        Capture mode's numbers on known signals + the simulated board
+  calibration_self_check    Calibration mode's sine fit, the full simulated sweep (gains, cutoffs),
+                            clipping, Save gains, which gain the app uses
   test_link_backend         arithmetic, fake EEG, recording, lost samples, board restart, stall
   test_session_flow         a whole study session with a robot participant (hidden window)
   test_session_flow --abort the same, stopped halfway with Esc
   test_capture_mode         Capture mode: 5 captures, table, Compare, files (hidden window)
+  test_calibration_mode     Calibration mode: 5 measurements, clipping, frequency response,
+                            Save gains, files (hidden window)
   firmware: <env>           (with --firmware) PlatformIO builds env:camera, env:eeg_test,
                             env:stream and env:live_stress
-Nothing here writes to data/ or data_captures/ (only temporary folders), and
-nothing re-exports the model.
+Nothing here writes to data/, data_captures/ or calibration.json (only
+temporary folders), and nothing re-exports the model.
 """
 
 from __future__ import annotations
@@ -42,10 +46,12 @@ CHECKS = [
     ("analysis self_check", [sys.executable, "-m", "analysis.self_check"], PYTHON_FOLDER, False),
     ("check_firmware", [sys.executable, "-m", "analysis.check_firmware"], PYTHON_FOLDER, False),
     ("capture_self_check", [sys.executable, str(TESTS / "capture_self_check.py")], PROJECT_FOLDER, False),
+    ("calibration_self_check", [sys.executable, str(TESTS / "calibration_self_check.py")], PROJECT_FOLDER, False),
     ("test_link_backend", [sys.executable, str(TESTS / "test_link_backend.py")], PROJECT_FOLDER, False),
     ("test_session_flow", [sys.executable, str(TESTS / "test_session_flow.py")], PROJECT_FOLDER, True),
     ("test_session_flow --abort", [sys.executable, str(TESTS / "test_session_flow.py"), "--abort"], PROJECT_FOLDER, True),
     ("test_capture_mode", [sys.executable, str(TESTS / "test_capture_mode.py")], PROJECT_FOLDER, True),
+    ("test_calibration_mode", [sys.executable, str(TESTS / "test_calibration_mode.py")], PROJECT_FOLDER, True),
 ]
 
 

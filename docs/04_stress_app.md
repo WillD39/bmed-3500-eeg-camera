@@ -6,6 +6,8 @@ A Python program for the laptop (`python/stress_task/`). It has two uses:
   from the board (env:stream) at the same time. This is Phase 1's data.
 - **Capture mode**: short labelled recordings to **test the signal** (noise
   floor, eyes open vs. closed, blinks). Not part of the study.
+- **Calibration mode**: measures each channel's **amp gain** with a function
+  generator and a resistor attenuator (no person connected).
 
 ```
 python/stress_task/stress_task.py       the screens (start here)
@@ -15,6 +17,9 @@ python/stress_task/arithmetic.py        makes the arithmetic questions
 python/stress_task/live_plot.py         the live plot (signal check + Capture mode)
 python/stress_task/capture_mode.py      Capture mode: screen, table, charts, saving
 python/stress_task/capture_features.py  Capture mode: band powers + time-domain features
+python/stress_task/calibration_mode.py  Calibration mode: screen, results, frequency response, Save gains
+python/stress_task/calibration_math.py  Calibration mode: the sine fit, the gain, the cutoffs
+python/stress_task/calibration.json     the gains "Save gains" stored (git-ignored, made on your bench)
 ```
 
 ## Setup (once per laptop)
@@ -48,6 +53,8 @@ python/stress_task/capture_features.py  Capture mode: band powers + time-domain 
 - Safety: **Laptop is unplugged** and **Participant has given consent**.
 - **Start session** needs the ID, the source and both safety ticks.
   **Capture mode (signal tests)** needs only the source and the battery tick.
+  **Calibration (amp gain)** needs only the source; its screen then makes you
+  confirm that no person is connected.
 
 ## The study session
 
@@ -104,7 +111,8 @@ events and EEG line up (within the USB delay of a few ms).
 
 **`meta.json`**: participant ID, times, completed or not, EEG source (`real`,
 `fake_on_board` or `simulated`), sample rate, `amp_gain`, `divider_ratio`,
-`total_gain`, `channel_amp_gains`, the board's `info`, average practice RT, time
+`total_gain` (the board's), `channel_amp_gains` + `channel_amp_gains_source` (the
+per-channel gains the app used), the board's `info`, average practice RT, time
 limits, durations and settings, results per condition, all ratings, recording
 counts (samples, lost samples, restarts).
 
@@ -191,13 +199,112 @@ you are recording real EEG.
 With `Simulated (no board)` the same steps work without hardware: eyes closed
 gives about +10 dB alpha over eyes open and about +40 dB over shorted.
 
+## Calibration mode (amp gain)
+
+Measures each channel's **amp gain** (electrodes → amp board output, before the
+divider: the same thing as `AMP_GAIN`), so every µV number is right. The gain
+pot makes it unknown and possibly different per channel.
+
+> **No person may be connected:** the function generator is mains-powered. The
+> screen won't measure until you tick **"No person is connected"**.
+
+**Bench setup:**
+
+```
+function generator ──[ R_top 100 kΩ ]──┬──► amp board input (+) of the channel under test
+                                       │
+                                  [ R_bottom 100 Ω ]
+                                       │
+generator ground ──────────────────────┴──► the channel's other input / reference, as the AFE design requires
+                                            (generator ground = circuit ground)
+amp board ─► 10k/20k divider ─► XIAO running env:stream ─► USB ─► the app
+```
+
+The attenuator divides by ~1001, so 1 Vpp from the generator is ~999 µVpp at
+the amp input: EEG-sized, so the amp doesn't saturate. **Measure the generator
+amplitude with the oscilloscope** (at the generator output, with the attenuator
+connected) and **measure R_bottom with a multimeter** if you can: both go
+straight into the gain.
+
+**Starting it:** start screen → EEG source (the XIAO with **env:stream**, or
+`Simulated (no board)`) → **Calibration (amp gain)**.
+
+**Measuring:**
+1. Tick **No person is connected**.
+2. **Channel** (CH1 Fp1 or CH2 Fp2), **Frequency** (default 10 Hz; the list holds
+   the suggested sweep), **Generator (Vpp)** from the scope, **R_top / R_bottom**
+   (default 100000 / 100). The screen shows the input at the amp in µVpp.
+3. **Measure** (or Enter). It records 10 s (`CALIBRATION_SECONDS`), drops the
+   first 2 s (`CALIBRATION_SETTLE_S`, the amp's 0.48 Hz high-pass settling) and
+   analyses the rest. Below ~0.6 Hz it records longer: at least 5 cycles.
+4. **Fit check** tab: the analysed signal as dots, the fitted sine as a line
+   (live while recording). The dots should sit on the line.
+
+**How a measurement is computed** (`calibration_math.py`):
+- Stage 7 streams **mV at the ADC pin** (after the 10k/20k divider). The AFE
+  output = ADC mV ÷ the divider ratio (0.667, from the board's `info`).
+- A **least-squares sine fit at the known frequency** (sine, cosine and an
+  offset), using the board's sample times: amplitude → **output Vpp**; offset →
+  **DC level** (and its distance from the 2.5 V bias); what the fit doesn't
+  explain → **noise** (mV RMS at the AFE output, and µV at the input).
+- **Gain = output Vpp / input Vpp**, and in dB: 20 × log10(gain).
+- Also: the **measured sample rate** (samples / laptop time; should be ~250/s),
+  and a check that the signal really is at the typed frequency.
+- **Clipping:** if any analysed reading is near the ADC's rails (≤ 100 or
+  ≥ 3000 mV), the row says **CLIPPED**, **no gain is computed**, and the screen
+  tells you to lower the generator amplitude.
+
+**Results** tab: one row per measurement (channel, frequency, input µVpp, output
+mVpp, gain, gain dB, DC, DC − 2.5 V, noise, clipped, notes).
+
+**Frequency response:** measure the suggested sweep (**0.2, 0.5, 1, 2, 5, 10, 20,
+30, 40, 50, 60, 80 Hz**, starting with 10 Hz) on each channel, then **Plot
+frequency response**: gain (dB) vs frequency (log axis) per channel, a dashed
+line 3 dB below each channel's 10 Hz gain, and the **low and high −3 dB
+cutoffs** found by interpolation. Expect about 0.45–0.5 Hz and ~42 Hz (the AFE's
+0.48 Hz high-pass and 40.2 Hz low-pass, measured relative to 10 Hz, which is
+already ~0.3 dB below the peak). At 60 Hz mains hum adds to the signal; above
+~60 Hz the board's own 80 Hz anti-aliasing filter also lowers it.
+
+**Save gains:** each channel's gain at 10 Hz (`CALIBRATION_REFERENCE_HZ`; the
+median if you measured it several times; clipped rows don't count) goes into
+**`python/stress_task/calibration.json`** (git-ignored; it belongs to this bench).
+A channel with no 10 Hz row keeps its previous value. From then on the app
+uses these gains (Capture mode µV, and `channel_amp_gains` in each session's
+`meta.json`) unless `CHANNEL_AMP_GAINS` in `app_settings.py` is set. The button
+also prints:
+- the firmware serial command, e.g. `gain 969.8 1163.3`. **The board programs
+  don't have this command yet** (planned); until they do, use the
+  `hardware_config.h` line below
+- the line to paste into `include/hardware_config.h`, e.g.
+  `const float AMP_GAIN = 1066.5;` (one gain for both channels today: their
+  average)
+
+**Saved:** `data_captures/calibration/<date>_<time>/` (git-ignored): `results.csv`,
+`cal_NN_chC_<freq>Hz.csv` (raw samples, the AFE output and the fitted sine;
+`analyzed = 0` for the settle time), `meta.json` (source, divider, settings, the
+method), and `gains_saved.json`.
+
+**Without hardware:** with `Simulated (no board)` the simulated amp boards have
+mid-band gains **1000 (CH1) and 1200 (CH2)**, first-order roll-offs at 0.48 Hz
+and 40.2 Hz, a 2.5 V bias and noise. The fake signal is generated at the
+frequency and amplitude you type. A 10 Hz measurement gives about 969 / 1163
+(the gain at 10 Hz, ~3% below mid-band because of the 40.2 Hz low-pass). The
+summary shows the simulator's true gain next to the measured one.
+
 ## Settings
 
 All app settings are in **`python/stress_task/app_settings.py`**: durations,
 quick-test durations, condition order, time-limit factors, difficulty, fake
 average, debrief text, folders, `CHANNEL_AMP_GAINS`, the signal-check limits
-(flat, clipping, very large, 60 Hz), stream timing, and Capture mode's labels,
-duration, bands and warm-up. Every one is explained in
+(flat, clipping, very large, 60 Hz), stream timing, Capture mode's labels,
+duration, bands and warm-up, and Calibration mode's duration, settle time,
+attenuator defaults, sweep and reference frequency.
+
+**Which gain the app uses, per channel** (first match): `CHANNEL_AMP_GAINS` if
+that entry isn't `None` → the gain in `calibration.json` → the board's
+`AMP_GAIN`. Each session's `meta.json` records the gains used
+(`channel_amp_gains`) and where each came from (`channel_amp_gains_source`). Every one is explained in
 [07_settings_guide.md](07_settings_guide.md#the-stress-study-app-pythonstress_taskapp_settingspy).
 
 ## Safety and ethics

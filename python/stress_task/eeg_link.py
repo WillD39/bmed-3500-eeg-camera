@@ -128,7 +128,17 @@ class FakeEeg:
         normal       eyes open, as above
         eyes_closed  alpha 3x bigger (what closing the eyes does to real EEG)
         shorted      no EEG at all, only amplifier noise + hum: like the
-                     amp inputs connected together (a noise-floor test)"""
+                     amp inputs connected together (a noise-floor test)
+
+    Calibration mode uses one more mode, "calibration" (set_calibration()):
+    a function generator's sine goes into ONE channel's amp board, which is
+    simulated like Ty's analog front end (AFE):
+        AFE output = 2.5 V bias + gain x first-order high-pass (0.48 Hz)
+                     x first-order low-pass (40.2 Hz) x the input sine + noise
+        ADC pin    = AFE output x the 10k/20k divider (0.667)
+    plus the board's own 80 Hz anti-aliasing low-pass (it is in the real
+    stream too). CAL_GAINS are the "true" gains a calibration should find
+    (times the filters' loss at the test frequency: see cal_expected_gain())."""
 
     BACKGROUND_UV = 10.0   # 1/f ("pink") background, uV RMS at the electrodes
     ALPHA_UV = 8.0         # alpha rhythm, uV RMS (relaxed)
@@ -143,6 +153,17 @@ class FakeEeg:
     # (background, alpha, beta) size factors for each mode
     MODE_FACTORS = {"normal": (1.0, 1.0, 1.0), "eyes_closed": (1.0, 3.0, 1.0), "shorted": (0.0, 0.0, 0.0)}
 
+    # ---- The simulated amp boards for Calibration mode ("calibration" mode) ----
+    CAL_GAINS = (1000.0, 1200.0)  # mid-band gain of CH1 and CH2 (electrodes -> AFE output)
+    CAL_HPF_HZ = 0.48             # the AFE's first-order high-pass
+    CAL_LPF_HZ = 40.2             # the AFE's first-order low-pass
+    CAL_BIAS_MV = 2500.0          # the AFE output's resting level (2.5 V bias)
+    CAL_DIVIDER = 20000.0 / 30000.0   # 10k / 20k divider between the AFE output and the ADC pin
+    CAL_NOISE_MV = 2.0            # noise at the AFE output, mV RMS
+    CAL_HUM_MV = 0.5              # 60 Hz pickup at the AFE output, mV amplitude
+    CAL_AFE_MAX_MV = 5000.0       # the AFE output can't go below 0 V or above its 5 V supply
+    BOARD_AA_HZ, BOARD_AA_ORDER = 80.0, 8  # the board's anti-aliasing low-pass (Butterworth)
+
     def __init__(self, sample_rate_hz: float = 250.0, seed: int | None = None):
         self.rng = random.Random(seed)
         self.stress = False
@@ -150,6 +171,9 @@ class FakeEeg:
         self.sample_rate_hz = sample_rate_hz
         self.alpha_gain = self.beta_gain = self.background_gain = 1.0
         self.hum_phase = 0.0
+        # Calibration mode: which channel gets the generator's sine, its frequency and size
+        self.cal_channel, self.cal_freq_hz, self.cal_input_uvpp = 0, 10.0, 0.0
+        self.cal_phase = 0.0
         self.channels = [self._new_channel(sample_rate_hz) for _ in range(2)]
         # Measure each part's size once, so it can be scaled to exactly the wanted RMS
         test = self._new_channel(sample_rate_hz)
@@ -176,7 +200,48 @@ class FakeEeg:
         pink = p[0] + p[1] + p[2] + white * 0.1848
         return pink, ch["alpha"].process(self.rng.gauss(0.0, 1.0)), ch["beta"].process(self.rng.gauss(0.0, 1.0))
 
+    # ---------------------------------------------------- Calibration mode
+    def set_calibration(self, channel: int, freq_hz: float, input_uvpp: float):
+        """Switches to "calibration" mode: a sine of input_uvpp (µV peak-to-peak at
+        the AFE input) at freq_hz goes into channel 0 (CH1) or 1 (CH2)."""
+        self.mode = "calibration"
+        self.cal_channel, self.cal_freq_hz, self.cal_input_uvpp = int(channel), float(freq_hz), float(input_uvpp)
+
+    @classmethod
+    def cal_response(cls, freq_hz: float) -> complex:
+        """The simulated AFE's filters + the board's anti-aliasing filter at one
+        frequency, as a complex number (its size = the gain factor, its angle = the phase)."""
+        x_high, x_low = freq_hz / cls.CAL_HPF_HZ, freq_hz / cls.CAL_LPF_HZ
+        high_pass = 1j * x_high / (1.0 + 1j * x_high)   # first-order high-pass
+        low_pass = 1.0 / (1.0 + 1j * x_low)             # first-order low-pass
+        anti_alias = 1.0 / math.sqrt(1.0 + (freq_hz / cls.BOARD_AA_HZ) ** (2 * cls.BOARD_AA_ORDER))
+        return high_pass * low_pass * anti_alias
+
+    @classmethod
+    def cal_expected_gain(cls, channel: int, freq_hz: float) -> float:
+        """The gain a perfect calibration should measure at freq_hz (AFE output / AFE input)."""
+        return cls.CAL_GAINS[channel] * abs(cls.cal_response(freq_hz))
+
+    def _calibration_sample(self) -> tuple[float, float]:
+        step = 2.0 * math.pi * self.cal_freq_hz / self.sample_rate_hz
+        self.cal_phase = (self.cal_phase + step) % (2.0 * math.pi)
+        self.hum_phase = (self.hum_phase + 2.0 * math.pi * 60.0 / self.sample_rate_hz) % (2.0 * math.pi)
+        response = self.cal_response(self.cal_freq_hz)
+        out = []
+        for ch in range(2):
+            afe_mv = self.CAL_BIAS_MV + self.rng.gauss(0.0, self.CAL_NOISE_MV) + self.CAL_HUM_MV * math.sin(self.hum_phase)
+            if ch == self.cal_channel:
+                # input amplitude: µVpp / 2 = µV peak -> mV peak at the AFE output
+                peak_mv = self.cal_input_uvpp / 2.0 / 1000.0 * self.CAL_GAINS[ch] * abs(response)
+                afe_mv += peak_mv * math.sin(self.cal_phase + math.atan2(response.imag, response.real))
+            afe_mv = min(max(afe_mv, 0.0), self.CAL_AFE_MAX_MV)
+            mv = afe_mv * self.CAL_DIVIDER + self.rng.gauss(0.0, self.ADC_NOISE_MV)
+            out.append(min(max(mv, 0.0), 3100.0))
+        return out[0], out[1]
+
     def next_sample(self) -> tuple[float, float]:
+        if self.mode == "calibration":
+            return self._calibration_sample()
         # Move the sizes smoothly (about 0.2 s) toward their targets
         background, alpha_mode, beta_mode = self.MODE_FACTORS.get(self.mode, (1.0, 1.0, 1.0))
         alpha_target = alpha_mode * (self.STRESS_ALPHA if self.stress else 1.0)
@@ -239,6 +304,15 @@ class SimulatedBoard:
                 # Simulator only (the real Stage 7 doesn't know this command)
                 self.fake.mode = command[4:]
                 self.pending.append(f"# simulated signal: {self.fake.mode}\n".encode())
+            elif command.startswith("sim_cal "):
+                # Simulator only: "sim_cal <channel 0|1> <freq Hz> <input uVpp>" (Calibration mode)
+                try:
+                    channel, freq_hz, input_uvpp = command.split()[1:4]
+                    self.fake.set_calibration(int(channel), float(freq_hz), float(input_uvpp))
+                    self.pending.append(f"# simulated calibration: CH{int(channel) + 1}, {float(freq_hz):g} Hz, "
+                                        f"{float(input_uvpp):g} uVpp in\n".encode())
+                except ValueError:
+                    self.pending.append(b"# ERROR: sim_cal <channel 0|1> <freq Hz> <input uVpp>\n")
 
     def readline(self) -> bytes:
         with self.lock:
@@ -407,6 +481,19 @@ class EegLink:
         """Simulated board only: 'normal', 'eyes_closed' or 'shorted' (see SIM_MODES)."""
         if self.simulated:
             self.send(f"sim {mode}")
+
+    def set_sim_calibration(self, channel: int, freq_hz: float, input_uvpp: float):
+        """Simulated board only (Calibration mode): feed a sine of input_uvpp (µV
+        peak-to-peak at the amp input) at freq_hz into channel 0 (CH1) or 1 (CH2).
+        With a real board this does nothing: the function generator does it."""
+        if self.simulated:
+            self.send(f"sim_cal {int(channel)} {float(freq_hz):.6g} {float(input_uvpp):.6g}")
+
+    def capture_rows_so_far(self) -> list:
+        """A copy of the samples the running capture has collected so far
+        (for a live plot while it records). [] if no capture is running."""
+        with self._capture_lock:
+            return list(self._capture["rows"]) if self._capture is not None else []
 
     def begin_capture(self, n_samples: int):
         """Collects the NEXT n_samples samples (both channels) in memory.

@@ -117,8 +117,12 @@ class CaptureMode:
                   "real": f"{link.port}, real EEG"}.get(link.eeg_source, link.eeg_source)
         gains_text = (f"Source: {source}.   Gains: CH1 {self.gains[0]:g} x {self.divider:.3f}, CH2 {self.gains[1]:g} x "
                       f"{self.divider:.3f}  ->  1 mV at the ADC = {self.uv_per_mv[0]:.3f} / {self.uv_per_mv[1]:.3f} µV "
-                      "at the electrodes (CHANNEL_AMP_GAINS in stress_task.py)")
-        tk.Label(frame, text=gains_text, bg=BG, fg=MUTED, font=(FONT, 10), anchor="w").pack(fill="x", padx=16)
+                      "at the electrodes")
+        # Where each channel's gain came from: CHANNEL_AMP_GAINS in app_settings.py, else the gain
+        # Calibration mode saved (calibration.json), else the board's AMP_GAIN.
+        gains_text += " (gains from: " + " / ".join(source for _, source in app.channel_gain_sources()) + ")"
+        tk.Label(frame, text=gains_text, bg=BG, fg=MUTED, font=(FONT, 10), anchor="w", justify="left",
+                 wraplength=1200).pack(fill="x", padx=16)
         if link.use_fake:
             tk.Label(frame, text="FAKE EEG - not a real signal", bg=BG, fg=ORANGE, font=(FONT, 11, "bold"),
                      anchor="w").pack(fill="x", padx=16)

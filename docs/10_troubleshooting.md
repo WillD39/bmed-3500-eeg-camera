@@ -28,7 +28,7 @@ Find the program or part, then the symptom.
 | A test tone also appears at **60 Hz minus its frequency** | the analog front end mixing with hum (not sampling) | software can't remove it inside the band: less hum at the input (battery, short twisted leads, generator ground to circuit ground), realistic test-signal sizes |
 | A slowly wandering line, big delta | movement, sweat, electrode shifting | sit still, check contact |
 | Big slow spikes at blinks | normal at Fp1/Fp2 | blink normally; those sections are rejected |
-| µV numbers ~5× too small or too big | the gain setting doesn't match the amp | measure the gain, set `AMP_GAIN` in `include/hardware_config.h` (and `CHANNEL_AMP_GAINS` in the app) |
+| µV numbers ~5× too small or too big | the gain setting doesn't match the amp | measure the gain with the app's Calibration mode, **Save gains**, paste the printed `AMP_GAIN` line into `include/hardware_config.h` |
 
 ## env:eeg_test (Stage 6)
 
@@ -53,9 +53,19 @@ Find the program or part, then the symptom.
 | App: the status line turns red ("EEG PROBLEM") | no data: check the USB cable. Everything so far is saved; the app restarts the stream itself if the board restarted |
 | App: `dropped_samples` events | close heavy programs, plug the XIAO straight into the laptop (no hub), no power saving |
 | Capture mode button greyed out | choose an EEG source and tick **Laptop is unplugged** |
+| Calibration button greyed out | choose an EEG source |
 | Capture mode: "needs more Python packages" | `pip install -r python\requirements.txt` |
 | Capture mode: "Capture stopped: no EEG data is arriving" | check the cable and that env:stream runs, then Capture again |
 | Capture mode: `WARNING: ... samples lost` | capture that one again; close heavy programs |
+| Calibration: **Measure** greyed out | tick **No person is connected** (and nobody may be wired to the amp boards: the generator is mains-powered) |
+| Calibration: **CLIPPED**, no gain | the amp output hits the rails: lower the generator amplitude (try half) and measure again. Check the attenuator is really in place (without it the amp gets ~1000× too much) |
+| Calibration: "signal hardly above the noise" | raise the generator amplitude, check the attenuator's wiring and the generator's ground to the amp board's ground |
+| Calibration: "the signal looks like X Hz, not Y Hz" | the generator isn't at the typed frequency: read it off the scope and type it |
+| Calibration: gain far from expected (×1000 off) | Vpp typed in mV, or R_top/R_bottom swapped; the screen shows the input in µVpp: ~1000 µVpp for 1 Vpp |
+| Calibration: the two channels' gains differ | normal: each board's pot sets its own gain. The app uses both; `hardware_config.h` takes their average (one gain) |
+| Calibration: red "The board sends its FAKE signal" | the **Fake EEG** box on the start screen was ticked: go back, untick it |
+| Calibration: "Measurement stopped: no data is arriving" | check the cable and that env:stream runs, then Measure again |
+| Calibration: sample rate warning (not ~250/s) | samples are lost on the USB link: close heavy programs, no USB hub, measure again |
 
 ## The analysis
 

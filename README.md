@@ -37,7 +37,7 @@ and **Serial Monitor**.
 python -m venv python\.venv
 python\.venv\Scripts\activate
 pip install -r python\requirements.txt
-python python\stress_task\stress_task.py        the stress-study app (and Capture mode)
+python python\stress_task\stress_task.py        the stress-study app (+ Capture and Calibration modes)
 python python\run_all_checks.py                 every software check, no hardware needed
 ```
 
@@ -52,7 +52,7 @@ The analysis runs from the `python` folder: `cd python`, then
 platformio.ini        the four PlatformIO environments
 include/              hardware_config.h (pins, sampling, gains: one place), filters, the generated model
 src/                  stage5_main, stage6_eeg_test, stage7_eeg_stream, stage8_live_stress, camera_common
-python/stress_task/   the stress-study app + Capture mode (settings: app_settings.py)
+python/stress_task/   the stress-study app + Capture mode + Calibration mode (settings: app_settings.py)
 python/analysis/      training, testing, exporting the model (settings: settings.py)
 python/tests/         automatic checks; python/run_all_checks.py runs them all
 tools/                live plot page (Stage 6), laptop test of Stage 8's math

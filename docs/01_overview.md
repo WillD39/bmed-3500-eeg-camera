@@ -91,7 +91,7 @@ steps toward Stage 5 and are kept in `archive/`.
 platformio.ini          the four environments
 include/                hardware_config.h (pins, gains: ONE place), filters, the generated model
 src/                    the four programs (+ camera_common/, shared by Stages 5 and 8)
-python/stress_task/     the stress-study app (+ Capture mode for signal tests)
+python/stress_task/     the stress-study app (+ Capture mode for signal tests, Calibration mode for the amp gain)
 python/analysis/        training, testing and exporting the model
 python/tests/           automatic checks (python/run_all_checks.py runs them all)
 tools/                  the live plot page for Stage 6, the laptop test for Stage 8

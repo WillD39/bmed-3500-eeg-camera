@@ -2,7 +2,7 @@
 
 Three levels, in this order:
 
-1. **Software checks** (no hardware, ~7 minutes): run them before every lab
+1. **Software checks** (no hardware, ~8 minutes): run them before every lab
    session and after every change.
 2. **Wednesday hardware tests**: the short list for a lab session, in order.
 3. **Full testing**: everything, before collecting real data.
@@ -20,19 +20,21 @@ python python\run_all_checks.py --firmware
 ```
 
 It runs every Python check and builds all four firmware programs. **Good
-result:** one PASS line per check and `ALL 11 CHECKS PASSED`.
+result:** one PASS line per check and `ALL 13 CHECKS PASSED`.
 
 | Check | What it proves |
 |---|---|
 | analysis self_check | the filters and Welch spectrum equal scipy's; the exported model files agree; the test vector recomputes exactly |
 | check_firmware | Stage 8's live logic, simulated with the board's fake signal: relaxed p ≈ 0.30 and no triggers; stressed → a trigger ~6 s later |
 | capture_self_check | Capture mode's numbers on a known sine (RMS 14.14 µV, peak 10 Hz, mobility 0.251 …) + the simulated board (noise floor ~0.5 µV, eyes closed +7 to +10 dB alpha) |
+| calibration_self_check | Calibration mode's sine fit on a known sine; a full simulated sweep on both channels recovers the simulator's true gains within 0.5% and the −3 dB cutoffs (~0.47 / ~42 Hz); clipping gives no gain; a wrong frequency is flagged; which gain the app uses (manual → calibration.json → board) |
 | test_link_backend | arithmetic questions, fake EEG, recording, lost samples, board restart, stalled stream |
 | test_session_flow (+ `--abort`) | a whole study session with a robot participant, and one stopped with Esc |
 | test_capture_mode | Capture mode: 5 captures, the table, Compare, the saved files |
+| test_calibration_mode | Calibration mode: Measure waits for the "no person" tick; 5 measurements (one clips); frequency response; Save gains; the saved files; the app then uses the saved gains |
 | firmware: camera / eeg_test / stream / live_stress | every program still compiles |
 
-Options: `--no-gui` skips the three window tests, `--verbose` shows every
+Options: `--no-gui` skips the four window tests, `--verbose` shows every
 output. Each check is also a normal script: see the list at the top of
 `python/run_all_checks.py`.
 
@@ -63,6 +65,32 @@ electrodes are on someone).
    or Edge, **Connect to XIAO**, **Clean EEG**).
 6. Optional, on a person (laptop on battery): `f`, eyes open 20 s / closed
    20 s. **Good:** alpha goes up and the peak moves to 8–12 Hz with eyes closed.
+
+### Step B0: amp gain calibration: `env:stream` + Calibration mode
+
+Do this before recording anyone (details: [04](04_stress_app.md#calibration-mode-amp-gain)):
+the gain sets every µV number, including the noise floor in Step B.
+Needs a function generator and an oscilloscope. **No person connected**: the
+function generator is mains-powered.
+
+1. Bench: function generator → 100 kΩ / 100 Ω attenuator → the amp inputs of
+   **one** channel. Scope on the generator output: set a sine at **10 Hz**, about
+   **1 Vpp** (≈ 1 mVpp at the amp), and write down the measured Vpp. Measure
+   R_bottom with a multimeter if you can.
+2. Pick `env:stream`, Upload, **close the Serial Monitor**,
+   `python\.venv\Scripts\activate`, `python python\stress_task\stress_task.py`.
+3. EEG source = the XIAO's COM port → **Calibration (amp gain)** → tick
+   **No person is connected** → channel, 10 Hz, the generator Vpp, the
+   resistors → **Measure**. **Good:** the dots sit on the fitted sine, no
+   CLIPPED, DC within a few hundred mV of 2.5 V, rate ~250/s. CLIPPED → lower the
+   generator amplitude and measure again.
+4. Measure 10 Hz 2–3 times per channel (they should agree within ~1%), then
+   move the generator to the other channel.
+5. Optional, the frequency response: the sweep 0.2 … 80 Hz on each channel →
+   **Plot frequency response**. **Good:** cutoffs near ~0.5 Hz and ~42 Hz.
+6. **Save gains** → the app uses them from now on. Copy the printed
+   `include/hardware_config.h` line into the file; rebuild and re-upload the
+   programs you use (env:stream at least) before Step B.
 
 ### Step B: streaming + the app: `env:stream`
 
@@ -152,12 +180,15 @@ Everything in section 2, plus:
 Carried over from the November hand-off notes (`archive/notes/`):
 
 1. **Measure the real amp gain** before recording anyone. `AMP_GAIN` is 1990
-   (the design), but bench tests suggested the "Inst Amp Gain" pot was nearer
-   **380×**. Measure each board (function generator through a divider, **no
-   person connected**), put the value in `include/hardware_config.h`, and (if
-   the two boards differ) both values in `CHANNEL_AMP_GAINS`
-   (`python/stress_task/app_settings.py`). Re-upload. Sessions already recorded
-   with the wrong gain: fix `amp_gain` and `total_gain` in their `meta.json`.
+   (a placeholder; earlier bench tests suggested the "Inst Amp Gain" pot was
+   nearer **380×**). Use the app's **Calibration mode** (Step B0 above, **no
+   person connected**): **Save gains** stores both channels' gains in
+   `python/stress_task/calibration.json` (the app uses them from then on) and
+   prints the `include/hardware_config.h` line (one gain for both channels: the
+   average). Re-upload. Sessions already recorded with the wrong gain: fix
+   `amp_gain` and `total_gain` in their `meta.json`. Still open: the analysis
+   and Stage 8 use one gain for both channels; if the two boards differ a
+   lot, they need per-channel gains.
 2. **Run Stage 8's C++ on the laptop once:** `pip install ziglang`, then
    `python python\run_all_checks.py` (check_firmware Part B must PASS).
 3. **Retrain on real data:** the model in the repo is trained on fake
