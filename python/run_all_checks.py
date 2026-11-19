@@ -18,7 +18,8 @@ The checks (each is a normal script you can also run by itself):
   test_link_backend         arithmetic, fake EEG, recording, lost samples, board restart, stall
   test_session_flow         a whole study session with a robot participant (hidden window)
   test_session_flow --abort the same, stopped halfway with Esc
-  test_capture_mode         Capture mode: 5 captures, table, Compare, files (hidden window)
+  test_capture_mode         Capture mode: 5 captures, table, Compare, a 3-capture run, a stopped
+                            run, files (hidden window)
   test_calibration_mode     Calibration mode: 5 measurements, clipping, frequency response,
                             Save gains, files (hidden window)
   firmware: <env>           (with --firmware) PlatformIO builds env:camera, env:eeg_test,

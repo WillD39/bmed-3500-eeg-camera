@@ -70,6 +70,7 @@ from app_settings import (  # noqa: E402
     PRACTICE_TIME_LIMIT_S, DEFAULT_RT_S, FEEDBACK_S, DIFFICULTY, FAKE_AVERAGE_MIN_PCT, FAKE_AVERAGE_MARGIN_PCT,
     PLOT_SECONDS, SHOW_OPERATOR_STATUS, DEBRIEF_TEXT, DATA_FOLDER,
     CHANNEL_AMP_GAINS, CAPTURE_DEFAULT_SECONDS, CAPTURE_LABELS, CAPTURE_FOLDER,
+    CAPTURE_REPEAT_MAX, CAPTURE_COUNTDOWN_S, CAPTURE_REPEAT_GAP_S, CAPTURE_BEEP,
     CLIP_LOW_MV, CLIP_HIGH_MV,
     CALIBRATION_SECONDS, CALIBRATION_SETTLE_S, CALIBRATION_MIN_CYCLES, CALIBRATION_DEFAULT_HZ,
     CALIBRATION_REFERENCE_HZ, CALIBRATION_SWEEP_HZ, CALIBRATION_R_TOP_OHMS, CALIBRATION_R_BOTTOM_OHMS,
@@ -419,7 +420,9 @@ class StressTaskApp:
         gains, divider = self.channel_gains()
         self.link.start_stream()  # data for the plot and captures, but no session recording
         self.capture_mode = CaptureMode(self, self.link, gains, divider, folder=CAPTURE_FOLDER,
-                                        labels=CAPTURE_LABELS, default_seconds=CAPTURE_DEFAULT_SECONDS)
+                                        labels=CAPTURE_LABELS, default_seconds=CAPTURE_DEFAULT_SECONDS,
+                                        repeat_max=CAPTURE_REPEAT_MAX, countdown_s=CAPTURE_COUNTDOWN_S,
+                                        gap_s=CAPTURE_REPEAT_GAP_S, beep=CAPTURE_BEEP)
 
     def leave_capture_mode(self):
         """Back to the start screen (called by Capture mode's Back button)."""

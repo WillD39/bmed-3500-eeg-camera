@@ -142,6 +142,13 @@ CAPTURE_DEFAULT_SECONDS = 10
 CAPTURE_LABELS = ("off-head shorted", "saline sponge", "eyes open", "eyes closed", "blink", "jaw clench")
 CAPTURE_FOLDER = PROJECT_FOLDER / "data_captures"  # git-ignored
 
+# Several captures with one click (the "Captures" box): e.g. 20 x 10 s of
+# "eyes closed" without touching the laptop while the electrodes are on.
+CAPTURE_REPEAT_MAX = 100       # the most captures one click may start
+CAPTURE_COUNTDOWN_S = 3        # a run of 2 or more starts after a 3-2-1 countdown (a single capture starts at once)
+CAPTURE_REPEAT_GAP_S = 0.0     # pause between the captures of a run (0 = back to back; each still drops 1 s warm-up)
+CAPTURE_BEEP = True            # a short beep on each countdown second and when the run ends (useful with eyes closed)
+
 # Frequency bands for Capture mode. Low edge included, high edge excluded
 # (8.0 Hz counts as alpha), like python/analysis. (The stress MODEL's bands are
 # in python/analysis/settings.py; Capture mode's "total" 1 - 40 Hz is there too.)

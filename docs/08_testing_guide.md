@@ -30,7 +30,7 @@ result:** one PASS line per check and `ALL 13 CHECKS PASSED`.
 | calibration_self_check | Calibration mode's sine fit on a known sine; a full simulated sweep on both channels recovers the simulator's true gains within 0.5% and the −3 dB cutoffs (~0.45 / ~47 Hz); clipping gives no gain; a wrong frequency is flagged; which gain the app uses (manual → calibration.json → board) |
 | test_link_backend | arithmetic questions, fake EEG, recording, lost samples, board restart, stalled stream |
 | test_session_flow (+ `--abort`) | a whole study session with a robot participant, and one stopped with Esc |
-| test_capture_mode | Capture mode: 5 captures, the table, Compare, the saved files |
+| test_capture_mode | Capture mode: 5 captures, the table, Compare, a run of 3 captures with one click (countdown first), a run stopped halfway, the saved files |
 | test_calibration_mode | Calibration mode: Measure waits for the "no person" tick; 5 measurements (one clips); frequency response; Save gains; the saved files; the app then uses the saved gains |
 | firmware: camera / eeg_test / stream / live_stress | every program still compiles |
 

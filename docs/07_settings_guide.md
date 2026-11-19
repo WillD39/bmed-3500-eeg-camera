@@ -152,6 +152,10 @@ change it through `python/analysis/settings.py` (below).
 | `CAPTURE_FOLDER` | `<project>/data_captures` | Where captures are saved | must stay git-ignored | - |
 | `CAPTURE_BANDS` | delta 1–4, theta 4–8, alpha 8–13, beta 13–30, gamma 30–40 | Capture mode's bands | inside 1–40 Hz (the filter) | Bands above 40 Hz read only filter leftovers. |
 | `CAPTURE_FILTER_WARMUP_S` | 1.0 | Extra second recorded and left out | 1–2 | 0: peak-to-peak inflated by the filter's start-up. |
+| `CAPTURE_REPEAT_MAX` | 100 | The most captures one click may start (the **Captures** box) | 1–500 | - |
+| `CAPTURE_COUNTDOWN_S` | 3 | Countdown before a run of 2 or more captures (a single capture starts at once) | 0–10 | 0: the run starts while you're still settling. |
+| `CAPTURE_REPEAT_GAP_S` | 0.0 | Pause between the captures of a run | 0–5 | - (each capture still drops its 1 s warm-up) |
+| `CAPTURE_BEEP` | true | Beep on each countdown second and at the end of a run | true/false | - |
 | `CALIBRATION_SECONDS` | 10 | Calibration mode: recording length of one measurement (editable on screen) | 5–60 | Short: fewer cycles, noisier gain at low frequencies. |
 | `CALIBRATION_SETTLE_S` | 2 | Calibration mode: first seconds thrown away (the amp's ~0.45 Hz high-pass settles after a change) | 2–5 (must stay below the recording length) | 0: the start-up step distorts the fit, gain off at low frequencies. |
 | `CALIBRATION_MIN_CYCLES` | 5 | Low frequencies record longer: at least this many cycles after the settle time (0.2 Hz → 27 s) | 3–10 | Too few cycles: the fit can't separate the sine from drift. |

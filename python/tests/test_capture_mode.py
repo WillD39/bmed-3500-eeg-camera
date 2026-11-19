@@ -2,7 +2,9 @@
 test_capture_mode.py - drives Capture mode in an invisible window with the
 simulated board: makes 5 captures ("off-head shorted", 2x "eyes open",
 "eyes closed", "jaw clench"), then checks the table, the Compare (dB) view,
-the saved files, and that Back returns to the start screen.
+a run of 3 captures with one click (countdown first), a run of 5 stopped
+during its second capture, the saved files, and that Back returns to the
+start screen.
 
 Run it from the project folder (or let python/run_all_checks.py run it):
     python python/tests/test_capture_mode.py
@@ -18,6 +20,7 @@ sys.path.insert(0, str(APP))
 import stress_task as st  # noqa: E402
 
 st.CAPTURE_FOLDER = Path(tempfile.mkdtemp(prefix="captures_"))  # never the real data_captures/ folder
+st.CAPTURE_COUNTDOWN_S, st.CAPTURE_BEEP = 1, False  # a short countdown and no beeps for the runs below
 SHOTS = None
 if "--screenshots" in sys.argv:
     SHOTS = Path(sys.argv[sys.argv.index("--screenshots") + 1])
@@ -124,8 +127,39 @@ def robot():
         cm.reference_var.set("eyes open"); cm._refresh_compare(); shot(root, "7_compare_vs_eyes_open")
         log["compare_vs_eyes_open"] = [cm.compare_table.item(i)["values"] for i in cm.compare_table.get_children()]
         log["folder"] = cm.folder
-        cm.leave()
-        s["step"], s["t"] = "back", time.perf_counter()
+        # ---- a run: Captures = 3, one click ----
+        cm.label_var.set("eyes open"); cm._label_chosen(); cm.duration_var.set("2"); cm.count_var.set("3")
+        log["before_run"] = len(cm.captures)
+        cm.start_capture()
+        log["countdown_shown"] = cm.run is not None and cm.capturing is None and "3 captures" in cm.status.cget("text")
+        log["stop_enabled_in_run"] = str(cm.stop_button["state"]) == "normal"
+        s["step"], s["t"] = "run", time.perf_counter()
+    elif s["step"] == "run":
+        cm = app.capture_mode
+        if cm.run is None and cm.capturing is None:
+            log["run_added"] = len(cm.captures) - log["before_run"]
+            log["run_status"] = cm.status.cget("text")
+            log["run_numbers"] = [c["number"] for c in cm.captures[-3:]]
+            # ---- a run of 5 that is stopped during its second capture ----
+            cm.count_var.set("5")
+            log["before_stop_run"] = len(cm.captures)
+            cm.start_capture()
+            s["step"], s["t"] = "stop_run", time.perf_counter()
+    elif s["step"] == "stop_run":
+        cm = app.capture_mode
+        if len(cm.captures) == log["before_stop_run"] + 1 and cm.capturing is not None:
+            cm.stop_run()
+            log["stop_status"] = cm.status.cget("text")
+            s["step"], s["t"] = "after_stop", time.perf_counter()
+    elif s["step"] == "after_stop":
+        cm = app.capture_mode
+        if waited > 3.0:  # long enough that a run still going would have saved another capture
+            log["stop_added"] = len(cm.captures) - log["before_stop_run"]
+            log["stopped_clean"] = (cm.run is None and cm.capturing is None
+                                    and str(cm.capture_button["state"]) == "normal"
+                                    and str(cm.stop_button["state"]) == "disabled")
+            cm.leave()
+            s["step"], s["t"] = "back", time.perf_counter()
     elif s["step"] == "back":
         log["back_on_start"] = app.screen_name == "start" and app.link is None
         root.after(200, root.destroy); return
@@ -158,6 +192,14 @@ check(eo and eo[1] == 2, "the two 'eyes open' captures are averaged (Captures = 
 vs_eo = next((r for r in log.get("compare_vs_eyes_open", []) if str(r[0]).startswith("eyes closed")), None)
 check(vs_eo and float(vs_eo[4]) > 3, f"eyes closed vs eyes open alpha: {vs_eo and vs_eo[4]} dB")
 check(log.get("compare_ch2_rows") == 4, "Compare works for channel 2 too (4 labels)")
+check(log.get("countdown_shown") and log.get("stop_enabled_in_run"),
+      "Captures = 3: a countdown first (nothing recorded yet), Stop enabled")
+check(log.get("run_added") == 3 and "Done: 3 captures" in log.get("run_status", "")
+      and log.get("run_numbers") == list(range(log.get("before_run", 0) + 1, log.get("before_run", 0) + 4)),
+      f"the run made 3 captures #{log.get('run_numbers')}: {log.get('run_status')}")
+check(log.get("stop_added") == 1 and log.get("stopped_clean") and "Stopped after 1 of 5" in log.get("stop_status", ""),
+      f"Stop during capture 2 of 5: only 1 saved, buttons back to normal ({log.get('stop_status')})")
+RUN_CAPTURES = 3 + 1  # the run + the stopped run's one capture
 check(log.get("back_on_start"), "Back returns to the start screen and closes the link")
 folder = log.get("folder")
 if folder is None:
@@ -166,7 +208,7 @@ if folder is None:
 files = sorted(p.name for p in folder.iterdir())
 print("      files:", files)
 rows = list(csv.DictReader(open(folder / "captures.csv", encoding="utf-8")))
-check(len(rows) == 2 * len(PLAN), f"captures.csv: {len(rows)} rows, {len(rows[0])} columns")
+check(len(rows) == 2 * (len(PLAN) + RUN_CAPTURES), f"captures.csv: {len(rows)} rows, {len(rows[0])} columns")
 check(all(c in rows[0] for c in ("label", "channel", "abs_alpha_uv2", "rel_gamma", "peak_hz", "hjorth_complexity",
                                  "zero_crossings_per_s", "hum_60hz_uv", "uv_per_mv", "raw_file")), "captures.csv has the feature columns")
 raw = list(csv.DictReader(open(folder / rows[0]["raw_file"], encoding="utf-8")))

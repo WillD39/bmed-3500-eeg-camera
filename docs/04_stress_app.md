@@ -129,6 +129,15 @@ by side. Start it with **Capture mode (signal tests)** on the start screen.
   `blink`, `jaw clench`, or your own), **Duration** (default 10 s), **Capture**
   (or Enter). Each capture records **1 extra second first** so the 1 Hz filter
   can settle; that second is left out of the numbers.
+- **Captures** box: how many captures one click makes (default 1). With **2 or
+  more** (up to 100), a **3-2-1 countdown** with a beep each second comes first,
+  then the captures run **back to back** with the same label and duration, and
+  a beep marks the end. Handy with the electrodes on: set e.g. 20 × 10 s of
+  `eyes closed`, click once, close your eyes, and open them at the final beep.
+  The status line shows "Capture 3 of 20". **Stop** ends the run at once (the
+  capture in progress is not saved; the finished ones are). Each capture of a
+  run is a normal capture: its own row, its own raw file. A capture with lost
+  samples is saved and flagged, and the run carries on.
 - **Simulated signal** (simulated board only): `eyes open (normal)`, `eyes
   closed (strong alpha)` (3× alpha) or `shorted inputs (noise only)`. Picking a
   label picks the matching one.

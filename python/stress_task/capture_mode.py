@@ -8,6 +8,9 @@ Typical uses:
                      saline-soaked sponge: how much noise the amp + ADC add
     eyes open/closed on a person: alpha (8-13 Hz) should grow with eyes closed
     blink, jaw clench  what the artifacts look like
+"Captures" = how many back-to-back captures one click makes (e.g. 20 x 10 s of
+eyes closed): a run starts after a 3-2-1 countdown (with beeps) and the Stop
+button ends it early. Each capture of a run is saved like a single one.
 For each capture (default 10 s, both channels) it computes, per channel, the
 numbers in capture_features.py: absolute + relative band power (delta, theta,
 alpha, beta, gamma), the peak frequency, and the time-domain features (RMS,
@@ -15,7 +18,7 @@ peak-to-peak, variance, zero crossings, Hjorth mobility + complexity), all
 in µV at the electrodes (using each channel's amp gain).
 
 The screen:
-    live plot | label, duration, Capture button
+    live plot | label, duration, number of captures, Capture + Stop buttons
     tab "Captures"          every capture, both channels, all numbers
     tab "Band power chart"  bar chart of band power per capture
     tab "Compare"           every label's band power relative to a reference
@@ -83,9 +86,18 @@ def sim_mode_for_label(label: str) -> str | None:
 
 class CaptureMode:
     def __init__(self, app, link, gains: list[float], divider: float, folder: Path,
-                 labels: tuple[str, ...], default_seconds: float):
+                 labels: tuple[str, ...], default_seconds: float, repeat_max: int = 100,
+                 countdown_s: float = 3.0, gap_s: float = 0.0, beep: bool = True):
         self.app = app
         self.link = link
+        # Several captures with one click (CAPTURE_REPEAT_MAX, CAPTURE_COUNTDOWN_S,
+        # CAPTURE_REPEAT_GAP_S, CAPTURE_BEEP in app_settings.py)
+        self.repeat_max = max(1, int(repeat_max))
+        self.countdown_s = max(0, int(round(countdown_s)))
+        self.gap_s = max(0.0, float(gap_s))
+        self.beep = beep
+        self.run: dict | None = None   # the run of several captures going on, if any
+        self._run_number = 0           # tells an old run's scheduled steps apart from a new run's
         self.gains = gains
         self.divider = divider
         # µV at the electrodes for 1 mV at the ADC pin, per channel
@@ -136,13 +148,18 @@ class CaptureMode:
         row.pack(fill="x", padx=16, pady=(4, 2))
         tk.Label(row, text="Label:", bg=BG, font=(FONT, 11)).pack(side="left")
         self.label_var = tk.StringVar(value=labels[0] if labels else "")
-        label_box = ttk.Combobox(row, textvariable=self.label_var, values=list(labels), width=22, font=(FONT, 11))
-        label_box.pack(side="left", padx=(4, 14))
+        label_box = ttk.Combobox(row, textvariable=self.label_var, values=list(labels), width=20, font=(FONT, 11))
+        label_box.pack(side="left", padx=(4, 12))
         label_box.bind("<<ComboboxSelected>>", lambda event: self._label_chosen())
         tk.Label(row, text="Duration (s):", bg=BG, font=(FONT, 11)).pack(side="left")
         self.duration_var = tk.StringVar(value=f"{default_seconds:g}")
         tk.Spinbox(row, from_=2, to=600, increment=1, textvariable=self.duration_var, width=5,
-                   font=(FONT, 11)).pack(side="left", padx=(4, 14))
+                   font=(FONT, 11)).pack(side="left", padx=(4, 12))
+        # How many captures one click makes (2 or more: a 3-2-1 countdown, then back to back)
+        tk.Label(row, text="Captures:", bg=BG, font=(FONT, 11)).pack(side="left")
+        self.count_var = tk.StringVar(value="1")
+        tk.Spinbox(row, from_=1, to=self.repeat_max, increment=1, textvariable=self.count_var, width=4,
+                   font=(FONT, 11)).pack(side="left", padx=(4, 12))
         self.sim_var = None
         if link.simulated:
             tk.Label(row, text="Simulated signal:", bg=BG, font=(FONT, 11)).pack(side="left")
@@ -153,12 +170,16 @@ class CaptureMode:
             sim_box.bind("<<ComboboxSelected>>", lambda event: self._apply_sim_mode())
         self.capture_button = tk.Button(row, text="Capture", font=(FONT, 12, "bold"), width=11,
                                         command=self.start_capture)
-        self.capture_button.pack(side="left", padx=(0, 10))
+        self.capture_button.pack(side="left", padx=(0, 6))
         app.primary_button = self.capture_button
-        self.progress = ttk.Progressbar(row, length=220, maximum=100)
+        # Stop: ends a run of several captures (the capture in progress is not saved)
+        self.stop_button = tk.Button(row, text="Stop", font=(FONT, 11), width=6, state="disabled",
+                                     command=self.stop_run)
+        self.stop_button.pack(side="left", padx=(0, 10))
+        self.progress = ttk.Progressbar(row, length=150, maximum=100)
         self.progress.pack(side="left", padx=(0, 10))
-        self.status = tk.Label(frame, text="Choose a label and press Capture (or Enter).", bg=BG, fg=MUTED,
-                               font=(FONT, 10), anchor="w")
+        self.status = tk.Label(frame, text="Choose a label and press Capture (or Enter). Captures = how many in a row.",
+                               bg=BG, fg=MUTED, font=(FONT, 10), anchor="w")
         self.status.pack(fill="x", padx=16)
 
         # ---- Which channel the chart and Compare show ----
@@ -288,11 +309,18 @@ class CaptureMode:
         if self.sim_var is not None:
             self.link.set_sim_mode(SIM_MODES[self.sim_var.get()])
 
-    def _set_status(self, text: str, color: str = MUTED):
-        self.status.config(text=text, fg=color)
+    def _set_status(self, text: str, color: str = MUTED, big: bool = False):
+        # big = the countdown, readable from a step away
+        self.status.config(text=text, fg=color, font=(FONT, 16, "bold") if big else (FONT, 10))
+
+    def _beep(self):
+        if self.beep:
+            self.status.bell()  # the computer's standard "ding"
 
     def start_capture(self):
-        if self.capturing is not None:
+        """The Capture button (or Enter): one capture at once, or - with Captures 2 or
+        more - a run: a 3-2-1 countdown, then that many captures back to back."""
+        if self.capturing is not None or self.run is not None:
             return
         label = self.label_var.get().strip()
         if not label:
@@ -305,6 +333,89 @@ class CaptureMode:
         if not 2 <= seconds <= 600:
             self._set_status("Duration: 2 to 600 seconds.", RED)
             return
+        try:
+            count = int(self.count_var.get())
+        except ValueError:
+            count = 0
+        if not 1 <= count <= self.repeat_max:
+            self._set_status(f"Captures: 1 to {self.repeat_max}.", RED)
+            return
+        if count == 1:
+            self._begin_capture(label, seconds)  # a single capture starts at once, as always
+            return
+        self._run_number += 1
+        self.run = {"number": self._run_number, "label": label, "seconds": seconds, "total": count, "done": 0,
+                    "warned": 0, "first": len(self.captures) + 1}
+        self.capture_button.config(state="disabled", text="Capturing...")
+        self.stop_button.config(state="normal")
+        self._countdown(self._run_number, self.countdown_s)
+
+    # ---- a run of several captures ----
+    def _countdown(self, run_number: int, left: int):
+        """3, 2, 1 (one per second, with a beep), then the first capture of the run."""
+        run = self.run
+        if run is None or run["number"] != run_number:
+            return  # the run was stopped
+        if left > 0:
+            self._set_status(f"{left}   ...   {run['total']} captures of \"{run['label']}\" ({run['seconds']:g} s "
+                             "each) start now - get ready, then keep still", TEXT, big=True)
+            self.progress["value"] = 0
+            self._beep()
+            self.app.after(1000, lambda: self._countdown(run_number, left - 1))
+            return
+        self._begin_capture(run["label"], run["seconds"])
+
+    def _next_in_run(self, warned: bool):
+        """Called after each capture of a run is saved: start the next one, or finish."""
+        run = self.run
+        run["done"] += 1
+        run["warned"] += int(warned)
+        if run["done"] < run["total"]:
+            number = run["number"]
+            self.app.after(int(self.gap_s * 1000), lambda: self._continue_run(number))
+            return
+        last = run["first"] + run["total"] - 1
+        text = f"Done: {run['total']} captures of \"{run['label']}\" saved (#{run['first']} to #{last})."
+        if run["warned"]:
+            text += f"  {run['warned']} of them lost samples (see the table): capture those again."
+        self._end_run(text, ORANGE if run["warned"] else GREEN)
+
+    def _continue_run(self, run_number: int):
+        run = self.run
+        if run is not None and run["number"] == run_number and self.capturing is None:
+            self._begin_capture(run["label"], run["seconds"])
+
+    def stop_run(self):
+        """The Stop button: ends the run now. A capture in progress is not saved."""
+        run = self.run
+        if run is None:
+            return
+        cut_short = self.capturing is not None
+        if cut_short:
+            self.link.cancel_capture()
+            self.capturing = None
+        self._end_run(f"Stopped after {run['done']} of {run['total']} captures"
+                      + (" (the capture in progress was not saved)." if cut_short else "."), ORANGE)
+
+    def _end_run(self, text: str, color: str):
+        self.run = None
+        self.stop_button.config(state="disabled")
+        self.capture_button.config(state="normal", text="Capture")
+        self._set_status(text, color)
+        self._beep()
+
+    def _fail(self, text: str):
+        """A capture went wrong: stop it, and the run it belongs to."""
+        self.capturing = None
+        if self.run is not None:
+            text += f"  (The run stopped after {self.run['done']} of {self.run['total']} captures.)"
+            self.run = None
+            self.stop_button.config(state="disabled")
+        self.capture_button.config(state="normal", text="Capture")
+        self._set_status(text, RED)
+
+    # ---- one capture ----
+    def _begin_capture(self, label: str, seconds: float):
         warmup = int(round(cf.FILTER_WARMUP_S * self.fs))  # 1 extra second first, for the filter to settle
         n = int(round(seconds * self.fs)) + warmup
         now = time.perf_counter()
@@ -325,10 +436,11 @@ class CaptureMode:
         if got != cap["last_got"]:
             cap["last_got"], cap["last_change"] = got, now
         self.progress["value"] = 100.0 * got / max(1, cap["n"])
+        which = (f"Capture {self.run['done'] + 1} of {self.run['total']}" if self.run is not None else "Capturing")
         if got < cap["warmup"]:
-            self._set_status(f"Capturing \"{cap['label']}\": starting (1 s filter warm-up) ... keep still", MUTED)
+            self._set_status(f"{which} \"{cap['label']}\": starting (1 s filter warm-up) ... keep still", MUTED)
         else:
-            self._set_status(f"Capturing \"{cap['label']}\": {(got - cap['warmup']) / self.fs:.1f} of "
+            self._set_status(f"{which} \"{cap['label']}\": {(got - cap['warmup']) / self.fs:.1f} of "
                              f"{cap['seconds']:g} s ... keep still", MUTED)
         result = self.link.take_capture()
         if result is not None:
@@ -336,15 +448,15 @@ class CaptureMode:
             return
         if now - cap["last_change"] > 3.0 or self.link.error:
             self.link.cancel_capture()
-            self._end_capture()
-            self._set_status("Capture stopped: no EEG data is arriving. " + (self.link.error or
-                             "Check the USB cable (the app asks the board to start again)."), RED)
+            self._fail("Capture stopped: no EEG data is arriving. " + (self.link.error or
+                       "Check the USB cable (the app asks the board to start again)."))
             return
         self.app.after(100, self._poll_capture)
 
     def _end_capture(self):
         self.capturing = None
-        self.capture_button.config(state="normal", text="Capture")
+        if self.run is None:  # during a run the buttons stay as they are until it ends
+            self.capture_button.config(state="normal", text="Capture")
 
     def _finish_capture(self, result: dict):
         cap = self.capturing
@@ -353,8 +465,7 @@ class CaptureMode:
         try:
             channels = cf.analyze_capture(mv, self.uv_per_mv, self.fs, warmup_samples=cap["warmup"])
         except ValueError as exc:
-            self._end_capture()
-            self._set_status(f"Could not analyse the capture: {exc}", RED)
+            self._fail(f"Could not analyse the capture: {exc}")
             return
         number = len(self.captures) + 1
         self._make_folder()
@@ -370,13 +481,16 @@ class CaptureMode:
         self.progress["value"] = 100
         text = (f"Saved capture #{number} \"{cap['label']}\": Fp1 {channels[0]['rms_uv']:.2f} µV RMS, "
                 f"Fp2 {channels[1]['rms_uv']:.2f} µV RMS.")
-        if result["lost"] or result["restarted"]:
+        warned = bool(result["lost"] or result["restarted"])
+        if warned:
             self._set_status(text + f"  WARNING: {result['lost']} samples lost"
                              + (", the board restarted" if result["restarted"] else "") + ": capture it again.",
                              ORANGE)
         else:
             self._set_status(text, GREEN)
         self._refresh_views()
+        if self.run is not None:
+            self._next_in_run(warned)  # the next capture of the run, or the end of it
 
     # =========================================================================
     #                                SAVING
@@ -603,6 +717,7 @@ class CaptureMode:
         self.app.after(1000, self._update_stream_status)
 
     def leave(self):
+        self.run = None  # stops a run's countdown or next capture
         if self.capturing is not None:
             self.link.cancel_capture()
         if self.link.simulated:
