@@ -14,7 +14,7 @@ Find the program or part, then the symptom.
 | Build: `ArduinoJson.h` / `arduinoFFT.h: No such file or directory` | PlatformIO couldn't download the library: connect to the internet and build again. |
 | The wrong program is on the board | Check the environment box in the bottom bar before clicking Upload ("Default" = live_stress). |
 | The Serial Monitor shows nothing after the upload | The start-up text was printed before the monitor opened: see the "Missed the start-up messages?" note in [03](03_firmware.md#picking-a-program). |
-| env:eeg_test: no serial port at all (the board's LEDs are on, nothing in Device Manager → Ports) | The board is in deep sleep: D3 reads LOW. On the central board that happens when the **amp switch is off** (D3's pull-up hangs on the amp rail): turn the amp switch on and the port appears within a second or two. Otherwise open the sleep switch. To upload a different program anyway: hold BOOT while plugging in (download mode). |
+| env:eeg_test: no serial port at all (the board's LEDs are on, nothing in Device Manager → Ports) | An env:eeg_test from **before 2026-11-19** is asleep: its sleep switch reads D3, which the central board ties to GND. Upload the current env:eeg_test (sleep switch turned off): take the XIAO off the central board and upload, or hold BOOT while plugging in USB, upload, then press RESET. |
 
 ## Signal problems
 
@@ -102,8 +102,8 @@ Find the program or part, then the symptom.
 | The Serial Monitor goes quiet after a mode switch | the board restarted: reopen the monitor, type `s` (RECORDING) or `i` (BROWSER) |
 | Starts in RECORDING though BROWSER was chosen | expected after power-up/RESET/upload (`POWER_UP_ALWAYS_RECORDS`); `w` to switch |
 | BOOT doesn't trigger | type `b` while holding BOOT: `0 = LOW` means it works; make sure you press **B**, not **R** |
-| Trigger button (central board) doesn't trigger | the **amp switch must be on** (the button's pull-up hangs on it). Type `b`: `Trigger button (D4) right now: 1 = HIGH` when released, `0 = LOW` while held. LOW all the time = amp switch off or a wiring fault |
-| A photo event when switching the amp switch off | expected: the Trigger button's pin goes LOW with the amp rail, which looks like a press. Switch the amp switch off only when you're done |
+| Trigger button (central board) doesn't trigger | check the **amp switch** (the button's pull-up seems to hang on it) and the wiring. Type `b`: `Trigger button (D4) right now: 1 = HIGH` when released, `0 = LOW` while held. LOW all the time = nothing pulls D4 up |
+| A photo event when switching the amp switch off | possible if the button's pull-up hangs on the amp switch: D4 then goes LOW, which looks like a press. Switch the amp switch off only when you're done |
 | BROWSER mode always ends up on `EEGCam` | the `[WIFI]` lines say why the home WiFi failed (2.4 GHz only; `wifi_secrets.h` placeholders not replaced; campus WiFi with usernames doesn't work) |
 | `http://192.168.4.1` won't open | join the `EEGCam` WiFi (not your normal one), turn off mobile data for a moment |
 | `http://eegcam.local` won't open | use the IP address instead |

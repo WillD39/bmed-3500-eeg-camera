@@ -290,7 +290,7 @@ void onTriggerButtonReleased(unsigned long releasedAtMs) {
   if (triggerIsDown) {
     Serial.printf("[BUTTON] Trigger released (held %lu ms)\n", releasedAtMs - triggerPressedAtMs);
   } else {
-    // D4 was already LOW when the task started (e.g. the amp switch was off)
+    // D4 was already LOW when the task started (held, or nothing pulled it up yet)
     Serial.println("[BUTTON] Trigger released (D4 was already LOW when the board started)");
   }
   triggerIsDown = false;
@@ -380,7 +380,7 @@ void recheckBootButtonPin(const char *when) {
   int trigger = digitalRead(TRIGGER_BUTTON_PIN);
   Serial.printf("[BUTTON] %s: Trigger button (D4) = %d (%s)\n", when, trigger,
                 trigger == HIGH ? "HIGH = not pressed - correct"
-                                : "LOW = pressed, or the central board's amp switch is off");
+                                : "LOW = pressed, or nothing pulls it up (check the amp switch and wiring)");
 }
 
 // The 'b' command: prints what GPIO 0 (BOOT) and D4 (Trigger) read right now.
@@ -394,7 +394,7 @@ void printBootButtonState() {
   }
   int trigger = digitalRead(TRIGGER_BUTTON_PIN);
   Serial.printf("[BUTTON] Trigger button (D4) right now: %d = %s. Presses so far: %lu\n", trigger,
-                trigger == HIGH ? "HIGH = not pressed" : "LOW = pressed (or the amp switch is off)",
+                trigger == HIGH ? "HIGH = not pressed" : "LOW = pressed (or check the amp switch and wiring)",
                 (unsigned long)triggerPressCount);
 }
 

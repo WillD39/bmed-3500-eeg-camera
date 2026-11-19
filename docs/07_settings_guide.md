@@ -28,7 +28,7 @@ Every setting you might change: **where** it is, its **current value**, what it
 | `AFE_BIAS_MV` | 1650.0 | The amp output's resting level (VREF = supply / 2, from R1 = R2). Stage 6's `h` says "expect about" this × the divider ratio; Calibration mode reports each DC level against it. | supply / 2 | Wrong "expect about" hint and "DC − 1.65 V" column; nothing is computed from it. |
 | `EEG_CH1_PIN`, `EEG_CH2_PIN` | `A0`, `A1` | The pins of channel 1 (Fp1) and 2 (Fp2) | ADC1 pins only (A0–A5 = GPIO 1–6) | No signal (flat line), or WiFi interferes (ADC2 pins). |
 | `CH1_ELECTRODE_NAME`, `CH2_ELECTRODE_NAME` | `"Fp1"`, `"Fp2"` | Names Stage 7 reports to the app (in `meta.json`) | any short text | Only labels. |
-| `SLEEP_SWITCH_PIN` | `D3` | Sleep switch pin (env:eeg_test). On the central board its 10 kΩ pull-up hangs on the amp switch: amp switch off = asleep. | D0–D5 or D8–D10 (GPIO 0–21 can wake the chip; not D0/D1, the EEG) | The switch doesn't sleep/wake. |
+| `SLEEP_SWITCH_PIN` | `D3` | Sleep switch pin (env:eeg_test). **Not used**: D3 is tied to GND on the central board and `USE_SLEEP_SWITCH` is false. | D0–D5 or D8–D10 (GPIO 0–21 can wake the chip; not D0/D1, the EEG) | The switch doesn't sleep/wake. |
 | `TRIGGER_BUTTON_PIN` | `D4` | The central board's Trigger button (to GND, 10 kΩ pull-up): a trigger in env:camera and env:live_stress, like BOOT | a free pin: not D0/D1 (EEG), D8–D10 (SD card) | The button does nothing, or a floating pin gives false triggers. |
 | `SAMPLE_RATE_HZ` | 250 | Samples per second per channel, everywhere | **don't change** without retraining: the model, filters and Python all assume 250 | Stage 8 refuses to build (`stress_model.h was made for a different sample rate`); recordings at another rate are rejected by the analysis. |
 | `OVERSAMPLE_FACTOR` | 8 | ADC runs this many times faster (2000/s), then every 8th value is kept | 1–16 (1 = off; 16 if `h` shows no late readings) | Too low: mains harmonics fold into the EEG band. Too high: "late ADC readings", lost samples. |
@@ -58,7 +58,7 @@ Every setting you might change: **where** it is, its **current value**, what it
 | `FLAT_RMS_MV` | 3.0 | Less AC than this = "flat line" | a bit above what `n` measures with inputs shorted | False or missed flat-line warnings. |
 | `NOISE_TEST_SECONDS` | 10 | Length of `n` | 5–60 | Short: noisy estimate. |
 | `FAKE_DC_MV`, `FAKE_CH1_AMPLITUDE_MV`, `FAKE_CH2_AMPLITUDE_MV`, `FAKE_NOISE_RMS_MV`, `FAKE_FREQ_1_HZ`, `FAKE_FREQ_2_HZ` | 1670, 30, 15, 5, 10, 20 | The `g` fake signal | any sensible test values | Only the self-test numbers in [03](03_firmware.md) change. |
-| `USE_SLEEP_SWITCH`, `SLEEP_SWITCH_DEBOUNCE_MS` | true, 200 | Sleep switch on/off, how long it must stay closed | 50–1000 ms | Bounce or slow response. |
+| `USE_SLEEP_SWITCH`, `SLEEP_SWITCH_DEBOUNCE_MS` | **false**, 200 | Sleep switch on/off (off: D3 is never read), how long it must stay closed | false on our central board (D3 tied to GND); 50–1000 ms | true on our board: it sleeps 0.2 s after every start and the COM port disappears. Debounce: bounce or slow response. |
 | `STARTUP_MODE` | `MODE_QUIET` | Mode at power-up (`MODE_PLOT` = plot right away) | the enum values | - |
 | `SAMPLE_QUEUE_LENGTH`, `SAMPLING_TASK_PRIORITY`, `QUIET_REMINDER_MS` | 500, 10, 15000 | Sample buffer (2 s), task priority, menu reminder | leave | Lost samples if the queue is too short. |
 

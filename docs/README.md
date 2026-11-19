@@ -14,7 +14,7 @@ nothing wall-powered connected.**
 | # | Step | Pick | Do this | Good result |
 |---|---|---|---|---|
 | 0 | Before leaving (no hardware) | - | `python\.venv\Scripts\activate` then `python python\run_all_checks.py --firmware` | `ALL 13 CHECKS PASSED` |
-| A1 | Amp boards connected? | `env:eeg_test` | central board: battery switch, then **amp switch on** (off = the board sleeps, no COM port) → Upload → Serial Monitor → type `h` | both pins about **1650 mV** |
+| A1 | Amp boards connected? | `env:eeg_test` | central board: battery switch, then **amp switch on** → Upload → Serial Monitor → type `h` | both pins about **1650 mV** |
 | A2 | The board's math | `env:eeg_test` | `g`, then `f` (fake signal); `g` again when done | alpha ~114 µV² (CH1) / ~28 (CH2), peak **10.0 Hz** |
 | A3 | Noise floor | `env:eeg_test` | short the amp inputs (no person), type `n`, wait 10 s | RMS at the electrodes **a few µV or less**; write it down |
 | B0 | Amp gain (**no person**; generator + scope) | `env:stream` | generator (High-Z) → 100 kΩ/100 Ω attenuator → one channel's amp inputs; 10 Hz, ~0.2 Vpp (read it on the scope) → app → **Calibration (amp gain)** → tick **No person is connected** → channel, Vpp → **Measure**, 2–3× per channel → **Save gains** → paste the printed `AMP_GAIN` line into `include/hardware_config.h`, re-upload | dots on the fitted sine, no CLIPPED; repeats agree within ~1% |

@@ -177,9 +177,13 @@ const float FAKE_FREQ_2_HZ        = 20.0;    // ...and 's' switches it to this o
 // With no switch wired, the pin stays HIGH, so the program simply runs.
 // D3 = GPIO 4. Only GPIO 0 - 21 can wake the ESP32-S3, so D6/D7 can't be used.
 // (SLEEP_SWITCH_PIN = D3 is in include/hardware_config.h, with the other pins.)
-// On Ty's central board the switch's pull-up is fed by the AMP switch (wiring
-// drawing), so "amp switch OFF" = pin LOW = deep sleep, and "amp switch ON" = run.
-const bool USE_SLEEP_SWITCH = true;
+//
+// TURNED OFF (false): on our central board D3 is tied to GND through a
+// resistor, so it ALWAYS reads LOW. With the sleep switch on, the board went
+// into deep sleep 0.2 s after every start and its USB port disappeared. With
+// false, D3 is never set up or read, and the program always runs. Set it back
+// to true only on a board where D3 has a real switch to GND and nothing else.
+const bool USE_SLEEP_SWITCH = false;
 const unsigned long SLEEP_SWITCH_DEBOUNCE_MS = 200;  // must stay closed this long (ignores switch bounce)
 
 // ---------------------------- Other ------------------------------------------
@@ -474,7 +478,6 @@ void goToDeepSleep() {
   Serial.println("[SLEEP] Sleep switch is ON: going into deep sleep. The program stops; a battery still");
   Serial.println("[SLEEP] charges from USB-C. Open the switch to start again. (The USB serial port");
   Serial.println("[SLEEP] disappears while the board sleeps, so open the switch before uploading.)");
-  Serial.println("[SLEEP] On the central board: turning the AMP switch on also wakes the board.");
   Serial.flush();  // wait until the message has been sent
   delay(100);
   if (sampleTimer != NULL) {

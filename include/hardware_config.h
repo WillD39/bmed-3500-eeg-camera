@@ -62,10 +62,9 @@ const uint8_t EEG_CH2_PIN = A1;  // channel 2 = A1 = D1 = GPIO 2 = electrode Fp2
 // Sleep switch (env:eeg_test only): a toggle switch between this pin and GND
 // puts the board into deep sleep, so a battery can charge. See Stage 6.
 // D3 = GPIO 4. Only GPIO 0 - 21 can wake the ESP32-S3, so D6/D7 can't be used.
-// On Ty's central board this is SW1 "Sleep Switch", with a 10 kOhm pull-up
-// (R11). In the central board's wiring drawing that pull-up is fed by the amp
-// switch, so with the amp switch OFF the pin reads LOW: env:eeg_test sleeps
-// and its USB port disappears. Turn the amp switch on before uploading.
+// NOT USED on our boards: the central board ties D3 to GND through a
+// resistor, so it always reads LOW, and Stage 6's sleep switch is turned off
+// (USE_SLEEP_SWITCH = false in stage6_eeg_test.cpp). No program reads D3.
 #ifdef ARDUINO
 const uint8_t SLEEP_SWITCH_PIN = D3;
 #endif
@@ -74,9 +73,9 @@ const uint8_t SLEEP_SWITCH_PIN = D3;
 // button on Ty's central board (SW3 "Trigger", between this pin and GND, with a
 // 10 kOhm pull-up R12). A press does the same as the BOOT button: in RECORDING
 // mode it sends a trigger (4 photos; "button" in events.csv). D4 = GPIO 5.
-// (Its pull-up is fed by the amp switch too: with the amp switch off the pin
-// reads LOW, so the button only works with the amp switch on, and switching
-// the amp switch off can count as one press.)
+// (In the central board's wiring drawing its pull-up seems to come from the
+// amp switch: if the start-up message says D4 reads LOW, the button can't
+// work - check the amp switch and the button's wiring.)
 #ifdef ARDUINO
 const uint8_t TRIGGER_BUTTON_PIN = D4;
 #endif

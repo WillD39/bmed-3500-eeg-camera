@@ -71,21 +71,20 @@ the schematic's XIAO part):
 | XIAO 3V3 | **amp switch** → the + rail → each amp board's power wire | powers the amp boards. Blue LED = amp power on. |
 | XIAO GND | − rail → each amp board's GND | the common ground |
 | Amp board outputs | straight to **A0** (CH1, Fp1) and **A1** (CH2, Fp2) | the EEG |
-| **Trigger** button | **D4** to GND, 10 kΩ pull-up from the amp rail | takes photos in the camera programs (like BOOT) |
-| 10 kΩ resistor | from the amp rail to **D3** | the sleep-switch pin of env:eeg_test |
+| **Trigger** button | **D4** to GND, with a 10 kΩ pull-up (from the amp rail, per the wiring drawing) | takes photos in the camera programs (like BOOT) |
+| resistor | from **D3** to GND | D3 always reads LOW, so env:eeg_test's sleep switch is **turned off** and no program reads D3 |
 
-**Power-up order:** battery switch first, then the amp switch. **Keep the amp
-switch on whenever you use the board.** Because the D3 and D4 pull-ups hang on
-the amp rail, with the amp switch **off**:
-- D3 reads LOW, which is the "sleep" signal for env:eeg_test: that program goes
-  into deep sleep and **its USB port disappears** (no COM port, uploads fail;
-  the LEDs still light). Turn the amp switch on and it wakes up.
-- D4 reads LOW: the Trigger button doesn't work, and switching the amp switch
-  off can count as one press.
+**Power-up order:** battery switch first, then the amp switch. Keep the amp
+switch on whenever you use the board: it powers the amp boards, and the
+Trigger button's pull-up seems to hang on it too. If the camera programs'
+start-up message says the Trigger button (D4) reads LOW, the button can't work:
+check the amp switch and the button's wiring.
 
-(The schematic draws the sleep switch as its own switch, SW1, with the pull-up
-on the 3.3 V supply. Check which one your board has: with the amp switch off
-and env:eeg_test running, does the COM port vanish?)
+**D3 is tied to GND** on the central board, so it always reads LOW. Before
+2026-11-19 env:eeg_test treated that as its sleep switch being closed: the
+board went to sleep 0.2 s after every start and its USB port disappeared (no
+COM port, uploads failed, the LEDs still lit). The sleep switch is now turned
+off (`USE_SLEEP_SWITCH = false` in Stage 6), so D3 is ignored.
 
 ## Wiring the two amp boards
 
@@ -152,7 +151,7 @@ input Vpp. Details: [04](04_stress_app.md#calibration-mode-amp-gain).
 |---|---|---|---|
 | A0 / D0 | 1 | EEG channel 1 (Fp1) | `include/hardware_config.h` |
 | A1 / D1 | 2 | EEG channel 2 (Fp2) | `include/hardware_config.h` |
-| D3 | 4 | Sleep switch to GND (env:eeg_test only); on the central board, its pull-up hangs on the amp switch | `include/hardware_config.h` |
+| D3 | 4 | **Not used.** Tied to GND on the central board; env:eeg_test's sleep switch on this pin is turned off | `include/hardware_config.h` |
 | D4 | 5 | **Trigger** button on the central board (to GND; reads LOW while pressed): a trigger in the camera programs, like BOOT | `include/hardware_config.h` |
 | BOOT button | 0 | Manual trigger in the camera programs (reads LOW while pressed) | `include/hardware_config.h` |
 | SD card (on the Sense board) | 21 (CS), 7 (SCK), 8 (MISO), 9 (MOSI) | microSD, read at 4 MHz | `include/hardware_config.h` |
@@ -176,14 +175,14 @@ can wake the chip from deep sleep, which is why the sleep switch is on D3.
 
 ## Sleep switch (env:eeg_test)
 
-A switch between **D3** and **GND**: **open = the program runs**, **closed =
-deep sleep** (almost no power; the battery still charges). While asleep the
-USB serial port disappears, so open it before uploading. A board without a
-switch just runs (the chip's own pull-up keeps D3 HIGH).
+**Turned off** (`USE_SLEEP_SWITCH = false` at the top of
+`stage6_eeg_test.cpp`), because our central board ties D3 to GND, which
+would keep the board asleep. D3 is never set up or read.
 
-On the **central board**, D3 has a 10 kΩ pull-up that hangs on the amp
-switch, so **amp switch off = asleep, amp switch on = runs** (see
-[The central board](#the-central-board)). Only env:eeg_test uses D3.
+How it works if you turn it back on (only on a board where D3 has a real
+switch to GND and nothing else): switch **open = the program runs**, **closed =
+deep sleep** (almost no power; the battery still charges). While asleep the
+USB serial port disappears, so open it before uploading.
 
 ## Good to know
 

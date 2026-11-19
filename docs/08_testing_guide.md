@@ -53,9 +53,8 @@ electrodes are on someone).
 
 ### Step A: amp boards alone: `env:eeg_test`
 
-1. Central board: battery switch on, then the **amp switch on** (with it off,
-   env:eeg_test goes to sleep and the COM port disappears). Pick
-   `env:eeg_test`, Upload, Serial Monitor.
+1. Central board: battery switch on, then the **amp switch on** (it powers the
+   amp boards). Pick `env:eeg_test`, Upload, Serial Monitor.
 2. Type `h`. **Good:** both pins about **1650 mV** (0 mV = no amp signal reaching
    the pin; ~3100 = stuck at the top).
 3. Type `g`, then `f` (the board's own fake signal). **Good:** after 2 s, alpha
@@ -153,8 +152,8 @@ Everything in section 2, plus:
   (amp inputs shorted). Compare to see which part adds the noise.
 - Live plot page: filter sliders change the colored line; the FFT shows 60 Hz
   before and after the notch.
-- Sleep switch: closing it (on the central board: the amp switch **off**) sleeps
-  within 0.2 s and the COM port disappears; opening it (amp switch on) restarts.
+- Sleep switch: turned off (D3 is tied to GND on the central board). `h` no longer
+  lists it, and the board stays awake with the XIAO on the central board.
 
 **env:stream + the app**
 - `Simulated (no board)`: a full Quick test runs with no hardware.
@@ -179,9 +178,9 @@ Everything in section 2, plus:
   holding BOOT says `LOW = pressed`.
 - **Trigger button** (central board, amp switch on): the start-up lines say
   `Trigger button (D4) = 1 (HIGH = not pressed - correct)`; each press prints
-  `Trigger pressed` and saves an event (`source = button`). With the amp switch
-  off, start-up says `LOW` and the button does nothing; with the XIAO off the
-  central board, D4 reads HIGH and nothing triggers by itself.
+  `Trigger pressed` and saves an event (`source = button`). If start-up says
+  `LOW`, check the amp switch and the wiring; with the XIAO off the central
+  board, D4 reads HIGH and nothing triggers by itself.
 - **Power-up always records:** in BROWSER mode, press RESET → it comes back in
   RECORDING mode with WiFi off.
 

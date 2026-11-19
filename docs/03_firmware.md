@@ -110,7 +110,7 @@ Serial Monitor, open Teleplot from the status bar, pick the COM port, 115200,
 The page remembers your settings in the browser. Its notch width must match
 `NOTCH_Q` in Stage 6 (both 10).
 
-**Sleep switch:** see [02](02_hardware_and_wiring.md#sleep-switch-optional-enveeg_test).
+**Sleep switch:** turned off (D3 is tied to GND on the central board); see [02](02_hardware_and_wiring.md#sleep-switch-enveeg_test).
 
 Settings: the top of `stage6_eeg_test.cpp` (plot, filter defaults, FFT,
 checks, fake signal, sleep switch) and `include/hardware_config.h` (pins,
@@ -251,9 +251,8 @@ pressing RESET (that enters download mode).
 **The Trigger button** (D4, on the central board) is watched the same way and
 does the same thing (`[BUTTON] Trigger pressed (count 1) -> sending trigger to
 the queue`; `source = button` in `events.csv`). At start-up the board prints
-what D4 reads: `LOW` means the button is held or the **amp switch is off**
-(the button's pull-up hangs on the amp rail), and then it can't work.
-Switching the amp switch off while the program runs can count as one press.
+what D4 reads: `LOW` means the button is held or nothing pulls the pin up
+(check the amp switch, which seems to feed the button's pull-up, and the wiring).
 With the XIAO off the central board, D4 just reads HIGH (no false presses).
 
 Settings: the top of `recording_mode.cpp` (photo interval, cooldown, ring size),
