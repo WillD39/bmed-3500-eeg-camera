@@ -4,11 +4,11 @@ a function generator, so the µV numbers everywhere are right.
 
 The bench setup (NO person connected - the generator is mains-powered):
     function generator -> resistor attenuator (100k top, 100 Ω bottom, ~1/1001)
-    -> one channel's amp board (AFE) -> 10k/20k divider -> XIAO (env:stream)
+    -> one channel's amp board (AFE) -> XIAO (env:stream; no divider on our boards)
 Measure the generator's amplitude with the oscilloscope, type it in, pick the
 channel and frequency, and press Measure. For each measurement:
     input at the AFE  = generator Vpp x R_bottom / (R_top + R_bottom)
-    AFE output        = ADC mV / 0.667 (the divider undone); first 2 s dropped
+    AFE output        = ADC mV / divider ratio (1.0: no divider); first 2 s dropped
     sine fit at the known frequency -> output Vpp, DC level, noise
     gain              = output Vpp / input Vpp   (and in dB: 20 log10)
 The math is in calibration_math.py; the settings in app_settings.py.
@@ -157,7 +157,9 @@ class CalibrationMode:
         self.status.pack(fill="x", padx=16)
         sweep = ", ".join(f"{f:g}" for f in s["sweep_hz"])
         tk.Label(frame, text=f"Suggested sweep: {sweep} Hz. Start at {s['reference_hz']:g} Hz (the reference for "
-                             f"the gain and the -3 dB line). The first {s['settle_s']:g} s of each measurement are "
+                             "the gain and the -3 dB line) with about 0.2 Vpp from the generator (the amp output "
+                             "must stay inside its 3.3 V supply: CLIPPED = lower it; a tiny, noisy sine = raise it). "
+                             f"The first {s['settle_s']:g} s of each measurement are "
                              "dropped (the amp's high-pass settles); below "
                              f"{s['min_cycles'] / max(s['seconds'] - s['settle_s'], 1):.2g} Hz it records longer (at "
                              f"least {s['min_cycles']:g} cycles). At 60 Hz mains hum adds to the signal; above ~60 Hz "
@@ -195,7 +197,8 @@ class CalibrationMode:
     def _table_columns(self):
         return [("number", "#", 34), ("channel", "Channel", 80), ("freq", "Freq (Hz)", 70),
                 ("input", "Input µVpp", 82), ("output", "Output mVpp", 90), ("gain", "Gain", 80),
-                ("gain_db", "Gain dB", 64), ("dc", "DC (mV)", 70), ("dc_offset", "DC − 2.5 V", 76),
+                ("gain_db", "Gain dB", 64), ("dc", "DC (mV)", 70),
+                ("dc_offset", f"DC − {self.s['bias_mv'] / 1000:g} V", 76),  # vs the amp's resting level
                 ("noise", "Noise mV RMS", 92), ("clipped", "Clipped", 60), ("notes", "Notes", 420)]
 
     def _build_results_tab(self):

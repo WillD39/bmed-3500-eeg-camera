@@ -201,9 +201,9 @@ gives about +10 dB alpha over eyes open and about +40 dB over shorted.
 
 ## Calibration mode (amp gain)
 
-Measures each channel's **amp gain** (electrodes → amp board output, before the
-divider: the same thing as `AMP_GAIN`), so every µV number is right. The gain
-pot makes it unknown and possibly different per channel.
+Measures each channel's **amp gain** (electrodes → amp board output: the same
+thing as `AMP_GAIN`), so every µV number is right. The gain trimmer makes it
+unknown and possibly different per channel.
 
 > **No person may be connected:** the function generator is mains-powered. The
 > screen won't measure until you tick **"No person is connected"**.
@@ -211,18 +211,22 @@ pot makes it unknown and possibly different per channel.
 **Bench setup:**
 
 ```
-function generator ──[ R_top 100 kΩ ]──┬──► amp board input (+) of the channel under test
+function generator ──[ R_top 100 kΩ ]──┬──► BIO+ of the channel under test
                                        │
                                   [ R_bottom 100 Ω ]
                                        │
-generator ground ──────────────────────┴──► the channel's other input / reference, as the AFE design requires
+generator ground ──────────────────────┴──► BIO− and GND of that amp board
                                             (generator ground = circuit ground)
-amp board ─► 10k/20k divider ─► XIAO running env:stream ─► USB ─► the app
+amp board ─► A0 / A1 of the XIAO running env:stream (no divider) ─► USB ─► the app
+(central board: battery switch and amp switch on)
 ```
 
-The attenuator divides by ~1001, so 1 Vpp from the generator is ~999 µVpp at
-the amp input: EEG-sized, so the amp doesn't saturate. **Measure the generator
-amplitude with the oscilloscope** (at the generator output, with the attenuator
+The attenuator divides by ~1001, so **0.2 Vpp** from the generator is ~200 µVpp
+at the amp input: EEG-sized. **Start at about 0.2 Vpp.** The amp boards run on
+3.3 V, so their output can swing at most ~3 Vpp, and with the trimmer turned up
+(Ty's notes reached ~5000×) 1 Vpp would already clip. If the row says CLIPPED,
+lower it; if the sine is tiny and noisy, raise it. **Measure the generator
+amplitude with the oscilloscope** (set the generator's output to High-Z) (at the generator output, with the attenuator
 connected) and **measure R_bottom with a multimeter** if you can: both go
 straight into the gain.
 
@@ -235,17 +239,17 @@ straight into the gain.
    the suggested sweep), **Generator (Vpp)** from the scope, **R_top / R_bottom**
    (default 100000 / 100). The screen shows the input at the amp in µVpp.
 3. **Measure** (or Enter). It records 10 s (`CALIBRATION_SECONDS`), drops the
-   first 2 s (`CALIBRATION_SETTLE_S`, the amp's 0.48 Hz high-pass settling) and
+   first 2 s (`CALIBRATION_SETTLE_S`, the amp's ~0.45 Hz high-pass settling) and
    analyses the rest. Below ~0.6 Hz it records longer: at least 5 cycles.
 4. **Fit check** tab: the analysed signal as dots, the fitted sine as a line
    (live while recording). The dots should sit on the line.
 
 **How a measurement is computed** (`calibration_math.py`):
-- Stage 7 streams **mV at the ADC pin** (after the 10k/20k divider). The AFE
-  output = ADC mV ÷ the divider ratio (0.667, from the board's `info`).
+- Stage 7 streams **mV at the ADC pin**. The AFE output = ADC mV ÷ the divider
+  ratio (from the board's `info`; 1.0 on our boards, which have no divider).
 - A **least-squares sine fit at the known frequency** (sine, cosine and an
   offset), using the board's sample times: amplitude → **output Vpp**; offset →
-  **DC level** (and its distance from the 2.5 V bias); what the fit doesn't
+  **DC level** (and its distance from the 1.65 V resting level, `AFE_BIAS_MV`); what the fit doesn't
   explain → **noise** (mV RMS at the AFE output, and µV at the input).
 - **Gain = output Vpp / input Vpp**, and in dB: 20 × log10(gain).
 - Also: the **measured sample rate** (samples / laptop time; should be ~250/s),
@@ -255,15 +259,16 @@ straight into the gain.
   tells you to lower the generator amplitude.
 
 **Results** tab: one row per measurement (channel, frequency, input µVpp, output
-mVpp, gain, gain dB, DC, DC − 2.5 V, noise, clipped, notes).
+mVpp, gain, gain dB, DC, DC − 1.65 V, noise, clipped, notes).
 
 **Frequency response:** measure the suggested sweep (**0.2, 0.5, 1, 2, 5, 10, 20,
 30, 40, 50, 60, 80 Hz**, starting with 10 Hz) on each channel, then **Plot
 frequency response**: gain (dB) vs frequency (log axis) per channel, a dashed
 line 3 dB below each channel's 10 Hz gain, and the **low and high −3 dB
-cutoffs** found by interpolation. Expect about 0.45–0.5 Hz and ~42 Hz (the AFE's
-0.48 Hz high-pass and 40.2 Hz low-pass, measured relative to 10 Hz, which is
-already ~0.3 dB below the peak). At 60 Hz mains hum adds to the signal; above
+cutoffs** found by interpolation. Expect about 0.45 Hz and ~47 Hz (the AFE's
+~0.45 Hz high-pass and ~45 Hz low-pass from Ty's schematic, measured relative
+to 10 Hz, which is already ~0.2 dB below the peak). If your boards carry the
+component list's other values, expect about 0.5 Hz and ~42 Hz. At 60 Hz mains hum adds to the signal; above
 ~60 Hz the board's own 80 Hz anti-aliasing filter also lowers it.
 
 **Save gains:** each channel's gain at 10 Hz (`CALIBRATION_REFERENCE_HZ`; the
@@ -273,11 +278,11 @@ A channel with no 10 Hz row keeps its previous value. From then on the app
 uses these gains (Capture mode µV, and `channel_amp_gains` in each session's
 `meta.json`) unless `CHANNEL_AMP_GAINS` in `app_settings.py` is set. The button
 also prints:
-- the firmware serial command, e.g. `gain 969.8 1163.3`. **The board programs
+- the firmware serial command, e.g. `gain 975.4 1170.5`. **The board programs
   don't have this command yet** (planned); until they do, use the
   `hardware_config.h` line below
 - the line to paste into `include/hardware_config.h`, e.g.
-  `const float AMP_GAIN = 1066.5;` (one gain for both channels today: their
+  `const float AMP_GAIN = 1073.0;` (one gain for both channels today: their
   average)
 
 **Saved:** `data_captures/calibration/<date>_<time>/` (git-ignored): `results.csv`,
@@ -286,10 +291,12 @@ also prints:
 method), and `gains_saved.json`.
 
 **Without hardware:** with `Simulated (no board)` the simulated amp boards have
-mid-band gains **1000 (CH1) and 1200 (CH2)**, first-order roll-offs at 0.48 Hz
-and 40.2 Hz, a 2.5 V bias and noise. The fake signal is generated at the
-frequency and amplitude you type. A 10 Hz measurement gives about 969 / 1163
-(the gain at 10 Hz, ~3% below mid-band because of the 40.2 Hz low-pass). The
+mid-band gains **1000 (CH1) and 1200 (CH2)**, first-order roll-offs at 0.45 Hz
+and 45.2 Hz (Ty's schematic), and the real board's resting level, supply,
+divider and 80 Hz anti-aliasing filter (read from `include/hardware_config.h`),
+plus noise and hum. The fake signal is generated at the frequency and
+amplitude you type. A 10 Hz measurement gives about 975 / 1170 (the gain at
+10 Hz, ~2.5% below mid-band because of the 45 Hz low-pass). The
 summary shows the simulator's true gain next to the measured one.
 
 ## Settings

@@ -6,7 +6,7 @@ everywhere.
 
 | File | Written by | What it is |
 |---|---|---|
-| `hardware_config.h` | hand | **The hardware in one place:** SD/BOOT pins, EEG pins, sample rate, oversampling, voltage divider, `AMP_GAIN`. Used by all four programs and the Stage 8 laptop test. |
+| `hardware_config.h` | hand | **The hardware in one place:** SD/BOOT/Trigger pins, EEG pins, sample rate, oversampling, the amp boards' supply and resting level, voltage divider (none on our boards), `AMP_GAIN`. Used by all four programs and the Stage 8 laptop test; the laptop app and `check_firmware` read their numbers from it. |
 | `camera_pins.h` | hand (copied from Espressif) | The official camera pin map; included by `hardware_config.h` |
 | `bandpass_filter.h` | hand | Butterworth band-pass / low-pass filter (Stages 6, 7, 8) |
 | `notch_filter.h` | hand | 60 Hz notch filter (Stage 6) |

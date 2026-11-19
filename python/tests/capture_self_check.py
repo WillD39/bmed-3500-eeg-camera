@@ -27,6 +27,7 @@ import numpy as np
 # The app's files are in python/stress_task/
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "stress_task"))
 import capture_features as cf  # noqa: E402
+from app_settings import BOARD_AMP_GAIN, BOARD_DIVIDER_RATIO  # noqa: E402  (include/hardware_config.h)
 from eeg_link import EegLink  # noqa: E402
 
 results = []
@@ -44,7 +45,7 @@ def close(value, target, tolerance) -> bool:
 
 def main():
     fs = cf.SAMPLE_RATE_HZ
-    uv_per_mv = 1000.0 / (1990.0 * 2.0 / 3.0)
+    uv_per_mv = 1000.0 / (BOARD_AMP_GAIN * BOARD_DIVIDER_RATIO)  # the board's (the results are in µV either way)
 
     warmup = int(cf.FILTER_WARMUP_S * fs)  # like Capture mode: 1 s warm-up, then 10 s analysed
 

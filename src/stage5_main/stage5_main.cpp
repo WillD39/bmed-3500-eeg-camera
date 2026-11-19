@@ -217,6 +217,14 @@ void printStartupBanner() {
 // card's file system). So GPIO 21 is left to the SD card, and all button
 // feedback goes to the Serial Monitor. (The red LED is the battery-charge LED:
 // the charger chip controls it, not our code.)
+//
+// THE TRIGGER BUTTON (D4): Ty's central board has its own push button
+// ("Trigger", SW3) between D4 and GND, with a 10 kOhm pull-up resistor. The
+// same task watches it the same way, and a press does the same as BOOT (a
+// trigger in RECORDING mode; "button" in events.csv):
+//     [BUTTON] Trigger pressed (count 1) -> sending trigger to the queue
+// The chip's own pull-up is turned on too, so D4 stays HIGH (= not pressed)
+// when the XIAO is not plugged into the central board.
 
 volatile ButtonRole buttonRole = BUTTON_NO_ACTION;
 volatile uint32_t buttonPressCount = 0;         // presses since this start-up
@@ -256,13 +264,49 @@ void onBootButtonReleased(unsigned long releasedAtMs) {
   buttonIsDown = false;
 }
 
-// THE BUTTON TASK: runs forever, reading GPIO 0 every 5 ms.
+// ---- The Trigger button (D4): the same as BOOT, with its own counters ----
+volatile uint32_t triggerPressCount = 0;        // Trigger-button presses since this start-up
+volatile bool triggerIsDown = false;            // true while the Trigger button is held (after debouncing)
+volatile unsigned long triggerPressedAtMs = 0;  // when the current/last Trigger press started
+
+// Called by the button task once a Trigger press has been steady for 50 ms.
+void onTriggerButtonPressed(unsigned long pressedAtMs) {
+  triggerPressCount = triggerPressCount + 1;  // (only this task changes it)
+  triggerIsDown = true;
+  triggerPressedAtMs = pressedAtMs;
+  unsigned long count = triggerPressCount;
+
+  ButtonRole role = buttonRole;  // read it once, in case it changes while we work
+  if (role == BUTTON_SENDS_TRIGGER) {
+    Serial.printf("[BUTTON] Trigger pressed (count %lu) -> sending trigger to the queue\n", count);
+    sendTrigger(1.0f, TRIGGER_FROM_BUTTON);  // safe to call from any task
+  } else {
+    Serial.printf("[BUTTON] Trigger pressed (count %lu) (no action right now)\n", count);
+  }
+}
+
+// Called by the button task once a Trigger release has been steady for 50 ms.
+void onTriggerButtonReleased(unsigned long releasedAtMs) {
+  if (triggerIsDown) {
+    Serial.printf("[BUTTON] Trigger released (held %lu ms)\n", releasedAtMs - triggerPressedAtMs);
+  } else {
+    // D4 was already LOW when the task started (e.g. the amp switch was off)
+    Serial.println("[BUTTON] Trigger released (D4 was already LOW when the board started)");
+  }
+  triggerIsDown = false;
+}
+
+// THE BUTTON TASK: runs forever, reading GPIO 0 (BOOT) and D4 (Trigger) every 5 ms.
 void buttonTask(void *parameter) {
   // Start from the level the pin has NOW. That way a button that is already
   // held down (or a pin stuck LOW) does not count as a press.
   int lastReading = digitalRead(BOOT_BUTTON_PIN);
   int stableLevel = lastReading;
   unsigned long lastChangeMs = millis();
+  // The same three numbers for the Trigger button
+  int triggerLastReading = digitalRead(TRIGGER_BUTTON_PIN);
+  int triggerStableLevel = triggerLastReading;
+  unsigned long triggerLastChangeMs = millis();
 
   while (true) {
     int reading = digitalRead(BOOT_BUTTON_PIN);  // LOW = pressed
@@ -284,14 +328,30 @@ void buttonTask(void *parameter) {
       }
     }
 
+    // The Trigger button (D4): exactly the same steps
+    int triggerReading = digitalRead(TRIGGER_BUTTON_PIN);  // LOW = pressed
+    if (triggerReading != triggerLastReading) {
+      triggerLastReading = triggerReading;
+      triggerLastChangeMs = millis();
+    }
+    if (triggerReading != triggerStableLevel && millis() - triggerLastChangeMs >= BUTTON_DEBOUNCE_MS) {
+      triggerStableLevel = triggerReading;
+      if (triggerStableLevel == LOW) {
+        onTriggerButtonPressed(triggerLastChangeMs);
+      } else {
+        onTriggerButtonReleased(triggerLastChangeMs);
+      }
+    }
+
     vTaskDelay(pdMS_TO_TICKS(BUTTON_POLL_MS));  // sleep 5 ms, letting other tasks run
   }
 }
 
-// Sets up GPIO 0 for the button and starts the button task. Called first
-// thing in setup(), so presses are noticed from the very start.
+// Sets up GPIO 0 (BOOT) and D4 (Trigger) and starts the button task. Called
+// first thing in setup(), so presses are noticed from the very start.
 void startButtonTask() {
   pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);
+  pinMode(TRIGGER_BUTTON_PIN, INPUT_PULLUP);  // HIGH when nothing is connected (no false presses)
   delay(5);  // give the pull-up resistor a moment to pull the pin HIGH
 
   //   buttonTask = the function to run
@@ -314,10 +374,17 @@ void recheckBootButtonPin(const char *when) {
     Serial.println("[BUTTON] WARNING: GPIO 0 reads LOW. If you are not holding BOOT right now,");
     Serial.println("         something is pulling the pin low and the button will not work.");
   }
+  // The same for the Trigger button on D4
+  pinMode(TRIGGER_BUTTON_PIN, INPUT_PULLUP);
+  delay(5);
+  int trigger = digitalRead(TRIGGER_BUTTON_PIN);
+  Serial.printf("[BUTTON] %s: Trigger button (D4) = %d (%s)\n", when, trigger,
+                trigger == HIGH ? "HIGH = not pressed - correct"
+                                : "LOW = pressed, or the central board's amp switch is off");
 }
 
-// The 'b' command: prints what GPIO 0 reads right now. Hold BOOT and type b
-// to check that the board sees the press.
+// The 'b' command: prints what GPIO 0 (BOOT) and D4 (Trigger) read right now.
+// Hold a button and type b to check that the board sees the press.
 void printBootButtonState() {
   int level = digitalRead(BOOT_BUTTON_PIN);
   Serial.printf("[BUTTON] GPIO 0 right now: digitalRead(0) = %d = %s. Presses so far: %lu\n", level,
@@ -325,6 +392,10 @@ void printBootButtonState() {
   if (buttonIsDown) {
     Serial.printf("[BUTTON] B has been held for %lu ms.\n", millis() - buttonPressedAtMs);
   }
+  int trigger = digitalRead(TRIGGER_BUTTON_PIN);
+  Serial.printf("[BUTTON] Trigger button (D4) right now: %d = %s. Presses so far: %lu\n", trigger,
+                trigger == HIGH ? "HIGH = not pressed" : "LOW = pressed (or the amp switch is off)",
+                (unsigned long)triggerPressCount);
 }
 
 // =============================================================================

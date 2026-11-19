@@ -8,8 +8,9 @@ Stage 7 streams the ADC pin voltage in mV, so for each measurement:
 
   1. input at the AFE (µV peak-to-peak) =
          generator Vpp x R_bottom / (R_top + R_bottom) x 1,000,000
-  2. drop the first seconds (the AFE's 0.48 Hz high-pass needs ~2 s to settle)
-  3. AFE output (mV) = ADC mV / divider ratio            (undo the 0.667 divider)
+  2. drop the first seconds (the AFE's ~0.45 Hz high-pass needs ~2 s to settle)
+  3. AFE output (mV) = ADC mV / divider ratio            (undo the divider; our
+                                                          boards have none: ratio 1.0)
   4. least-squares sine fit AT THE KNOWN test frequency f:
          AFE output ≈ a·sin(2π f t) + b·cos(2π f t) + c
      amplitude = √(a² + b²), output Vpp = 2 x amplitude, DC level = c,
@@ -116,7 +117,7 @@ def analyze_measurement(rows: list, channel: int, freq_hz: float, input_uvpp_val
     out["clipped_samples"] = clipped_count
     out["clipped"] = clipped_count > 0
 
-    afe_mv = adc_keep / divider_ratio                 # 3. undo the 0.667 divider
+    afe_mv = adc_keep / divider_ratio                 # 3. undo the divider (1.0 = no divider)
     fit = sine_fit(t_keep, afe_mv, freq_hz)           # 4. sine fit at the known frequency
     out.update({
         "t": t_keep, "afe_mv": afe_mv, "fitted_mv": fit["fitted"],

@@ -15,16 +15,49 @@ breaks if it is wrong. Keep that file up to date when you change one.
 
 Not here on purpose:
   * the analysis and model settings: python/analysis/settings.py
-  * the board's hardware numbers (pins, sample rate, gain): include/hardware_config.h
+  * the board's hardware numbers (pins, sample rate, gain, divider, the amp
+    boards' supply and resting level): include/hardware_config.h. The app
+    reads the few it needs from that file (hardware_constant() below).
   * the SIMULATED board's fake signal sizes: the FakeEeg class in eeg_link.py
     (test data, not a study setting)
   * screen colors and fonts: the top of each screen file
 """
 
 import json
+import re
 from pathlib import Path
 
 PROJECT_FOLDER = Path(__file__).resolve().parents[2]  # the BMED3500_Project folder
+
+# =============================================================================
+#        THE BOARD'S HARDWARE NUMBERS (read from include/hardware_config.h)
+# =============================================================================
+# Hardware numbers live in ONE place: include/hardware_config.h (the firmware's
+# file). Instead of copying them here, the app reads the ones it needs from it.
+HARDWARE_CONFIG = PROJECT_FOLDER / "include" / "hardware_config.h"
+
+
+def hardware_constant(name: str) -> float:
+    """Reads 'const <type> NAME = <number>;' from include/hardware_config.h.
+    Only real code lines count (a line starting with 'const'), never comments."""
+    text = HARDWARE_CONFIG.read_text(encoding="utf-8")
+    pattern = r"^\s*const\s+(?:unsigned\s+)?\w+\s+" + re.escape(name) + r"\s*=\s*(-?[0-9.]+)\s*;"
+    match = re.search(pattern, text, re.MULTILINE)
+    if not match:
+        raise RuntimeError(f"{name} is not in {HARDWARE_CONFIG} (expected 'const float {name} = <number>;')")
+    return float(match.group(1))
+
+
+# The amp boards' output with no signal: half of their 3.3 V supply (~1650 mV).
+# Calibration mode reports each channel's DC level against it.
+AFE_BIAS_MV = hardware_constant("AFE_BIAS_MV")
+AFE_SUPPLY_MV = hardware_constant("AFE_SUPPLY_MV")  # the amp output can't go outside 0 .. this
+# The gain and divider the firmware is built with. A real board reports its own
+# in its "info" line; these are used when it doesn't, and by the simulated board.
+BOARD_AMP_GAIN = hardware_constant("AMP_GAIN")
+_DIVIDER_R_TOP, _DIVIDER_R_BOTTOM = hardware_constant("DIVIDER_R_TOP_OHMS"), hardware_constant("DIVIDER_R_BOTTOM_OHMS")
+BOARD_DIVIDER_RATIO = _DIVIDER_R_BOTTOM / (_DIVIDER_R_TOP + _DIVIDER_R_BOTTOM)  # 1.0 = no divider
+ADC_MAX_MV = hardware_constant("ADC_MAX_MV")  # top of the ADC range
 
 # =============================================================================
 #                     THE STUDY SESSION (stress_task.py)
@@ -133,7 +166,7 @@ CAPTURE_FILTER_WARMUP_S = 1.0
 # Measures each channel's amp gain: function generator -> resistor attenuator
 # -> one channel's amp board, with NO person connected. docs/04_stress_app.md.
 CALIBRATION_SECONDS = 10           # recording length of one measurement
-CALIBRATION_SETTLE_S = 2           # the first 2 s are thrown away: the AFE's 0.48 Hz high-pass settles
+CALIBRATION_SETTLE_S = 2           # the first 2 s are thrown away: the AFE's ~0.45 Hz high-pass settles
 CALIBRATION_MIN_CYCLES = 5         # low frequencies record longer: at least 5 cycles after the settle time
 CALIBRATION_DEFAULT_HZ = 10.0      # the test frequency the screen starts with
 CALIBRATION_REFERENCE_HZ = 10.0    # "Save gains" uses the measurements at this frequency (median),
@@ -141,7 +174,7 @@ CALIBRATION_REFERENCE_HZ = 10.0    # "Save gains" uses the measurements at this 
 CALIBRATION_SWEEP_HZ = (0.2, 0.5, 1, 2, 5, 10, 20, 30, 40, 50, 60, 80)  # the suggested sweep
 CALIBRATION_R_TOP_OHMS = 100000.0  # attenuator: generator -> AFE input (default; editable on screen)
 CALIBRATION_R_BOTTOM_OHMS = 100.0  # attenuator: AFE input -> generator ground (default; editable)
-CALIBRATION_AFE_BIAS_MV = 2500.0   # the AFE output's resting level; the DC offset is reported against it
+# (The DC offset is reported against AFE_BIAS_MV, read from hardware_config.h at the top.)
 CALIBRATION_FREQUENCY_TOLERANCE = 0.01  # warn if a nearby frequency fits >1% better (wrong frequency typed)
 CALIBRATION_RATE_TOLERANCE = 0.02       # warn if the measured sample rate is >2% off the board's 250/s
 # (Clipping uses CLIP_LOW_MV / CLIP_HIGH_MV above: any analysed reading at or beyond them.)

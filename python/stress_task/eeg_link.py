@@ -58,6 +58,8 @@ from app_settings import (  # noqa: E402
     STALL_SECONDS, FLUSH_EVERY_SECONDS, RECENT_SECONDS,
     QUALITY_SECONDS, CLIP_LOW_MV, CLIP_HIGH_MV, FLAT_RMS_MV, LARGE_RMS_MV, LARGE_PEAK_TO_PEAK_MV,
     HUM_SHARE, HUM_MIN_MV, LINE_FREQ_HZ,
+    # The simulated board is built like the real one: these come from include/hardware_config.h
+    AFE_BIAS_MV, AFE_SUPPLY_MV, BOARD_AMP_GAIN, BOARD_DIVIDER_RATIO, ADC_MAX_MV, hardware_constant,
 )
 
 
@@ -132,13 +134,16 @@ class FakeEeg:
 
     Calibration mode uses one more mode, "calibration" (set_calibration()):
     a function generator's sine goes into ONE channel's amp board, which is
-    simulated like Ty's analog front end (AFE):
-        AFE output = 2.5 V bias + gain x first-order high-pass (0.48 Hz)
-                     x first-order low-pass (40.2 Hz) x the input sine + noise
-        ADC pin    = AFE output x the 10k/20k divider (0.667)
+    simulated like Ty's analog front end (AFE, schematic in docs/02):
+        AFE output = 1.65 V resting level + gain x first-order high-pass (0.45 Hz)
+                     x first-order low-pass (45.2 Hz) x the input sine + noise,
+                     kept inside the 0 - 3.3 V supply
+        ADC pin    = AFE output x the divider ratio (1.0: our boards have none)
     plus the board's own 80 Hz anti-aliasing low-pass (it is in the real
     stream too). CAL_GAINS are the "true" gains a calibration should find
-    (times the filters' loss at the test frequency: see cal_expected_gain())."""
+    (times the filters' loss at the test frequency: see cal_expected_gain()).
+    The resting level, supply, divider and gain come from include/hardware_config.h,
+    like on the real board."""
 
     BACKGROUND_UV = 10.0   # 1/f ("pink") background, uV RMS at the electrodes
     ALPHA_UV = 8.0         # alpha rhythm, uV RMS (relaxed)
@@ -149,20 +154,24 @@ class FakeEeg:
     STRESS_BETA = 2.0
     ADC_NOISE_MV = 1.0
     DC_MV = (1670.0, 1655.0)
-    TOTAL_GAIN = 1990.0 * 20000.0 / 30000.0  # amp gain x divider, like the board
+    TOTAL_GAIN = BOARD_AMP_GAIN * BOARD_DIVIDER_RATIO  # amp gain x divider, like the board (hardware_config.h)
     # (background, alpha, beta) size factors for each mode
     MODE_FACTORS = {"normal": (1.0, 1.0, 1.0), "eyes_closed": (1.0, 3.0, 1.0), "shorted": (0.0, 0.0, 0.0)}
 
     # ---- The simulated amp boards for Calibration mode ("calibration" mode) ----
     CAL_GAINS = (1000.0, 1200.0)  # mid-band gain of CH1 and CH2 (electrodes -> AFE output)
-    CAL_HPF_HZ = 0.48             # the AFE's first-order high-pass
-    CAL_LPF_HZ = 40.2             # the AFE's first-order low-pass
-    CAL_BIAS_MV = 2500.0          # the AFE output's resting level (2.5 V bias)
-    CAL_DIVIDER = 20000.0 / 30000.0   # 10k / 20k divider between the AFE output and the ADC pin
+    # Ty's schematic: high-pass R4 16 kOhm + C1 22 uF, low-pass R5 1.6 MOhm || C2 2.2 nF
+    CAL_HPF_HZ = 1.0 / (2.0 * math.pi * 16e3 * 22e-6)    # the AFE's first-order high-pass (0.452 Hz)
+    CAL_LPF_HZ = 1.0 / (2.0 * math.pi * 1.6e6 * 2.2e-9)  # the AFE's first-order low-pass (45.2 Hz)
+    CAL_BIAS_MV = AFE_BIAS_MV     # the AFE output's resting level (1650 mV, hardware_config.h)
+    CAL_DIVIDER = BOARD_DIVIDER_RATIO  # between the AFE output and the ADC pin (1.0 = none)
     CAL_NOISE_MV = 2.0            # noise at the AFE output, mV RMS
     CAL_HUM_MV = 0.5              # 60 Hz pickup at the AFE output, mV amplitude
-    CAL_AFE_MAX_MV = 5000.0       # the AFE output can't go below 0 V or above its 5 V supply
-    BOARD_AA_HZ, BOARD_AA_ORDER = 80.0, 8  # the board's anti-aliasing low-pass (Butterworth)
+    CAL_AFE_MAX_MV = AFE_SUPPLY_MV  # the AFE output can't go below 0 V or above its 3.3 V supply
+    # (the ADC itself reads 0 .. ADC_MAX_MV = 3100 mV, from hardware_config.h)
+    # the board's anti-aliasing low-pass (Butterworth), from hardware_config.h
+    BOARD_AA_HZ = hardware_constant("ANTI_ALIAS_CUTOFF_HZ")
+    BOARD_AA_ORDER = int(hardware_constant("ANTI_ALIAS_ORDER"))
 
     def __init__(self, sample_rate_hz: float = 250.0, seed: int | None = None):
         self.rng = random.Random(seed)
@@ -236,7 +245,7 @@ class FakeEeg:
                 afe_mv += peak_mv * math.sin(self.cal_phase + math.atan2(response.imag, response.real))
             afe_mv = min(max(afe_mv, 0.0), self.CAL_AFE_MAX_MV)
             mv = afe_mv * self.CAL_DIVIDER + self.rng.gauss(0.0, self.ADC_NOISE_MV)
-            out.append(min(max(mv, 0.0), 3100.0))
+            out.append(min(max(mv, 0.0), ADC_MAX_MV))
         return out[0], out[1]
 
     def next_sample(self) -> tuple[float, float]:
@@ -259,7 +268,7 @@ class FakeEeg:
                   self.BETA_UV * self.beta_gain * self.scales[2] * beta +
                   self.rng.gauss(0.0, self.AMP_NOISE_UV) + hum)
             mv = self.DC_MV[i] + uv * self.TOTAL_GAIN / 1000.0 + self.rng.gauss(0.0, self.ADC_NOISE_MV)
-            out.append(min(max(mv, 0.0), 3100.0))
+            out.append(min(max(mv, 0.0), ADC_MAX_MV))
         return out[0], out[1]
 
 
@@ -293,8 +302,8 @@ class SimulatedBoard:
             elif command == "info":
                 info = {"firmware": "simulator", "version": "1.0.0", "sample_rate_hz": self.sample_rate_hz,
                         "ch1_pin": "A0", "ch1_electrode": "Fp1", "ch2_pin": "A1", "ch2_electrode": "Fp2",
-                        "units": "mV at the ADC pin, DC not removed", "divider_ratio": 2 / 3,
-                        "amp_gain": 1990.0, "total_gain": FakeEeg.TOTAL_GAIN, "adc_max_mv": 3100,
+                        "units": "mV at the ADC pin, DC not removed", "divider_ratio": BOARD_DIVIDER_RATIO,
+                        "amp_gain": BOARD_AMP_GAIN, "total_gain": FakeEeg.TOTAL_GAIN, "adc_max_mv": ADC_MAX_MV,
                         "streaming": self.streaming, "fake": True, "fake_stress": self.fake.stress}
                 self.pending.append((json.dumps(info) + "\n").encode())
             elif command in ("fake_stress on", "fake_stress off"):

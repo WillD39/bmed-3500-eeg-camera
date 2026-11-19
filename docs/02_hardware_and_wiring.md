@@ -20,72 +20,131 @@ no person connected**.
 | Part | What it does |
 |---|---|
 | **Electrodes** | Fp1 (forehead, above the left eye) and Fp2 (above the right eye), plus a reference and a ground electrode placed where the amp design says (often an earlobe or the bone behind the ear) |
-| **Amp boards** (2) | One per channel (Ty's analog front end). Each amplifies the tiny difference between its electrode and the reference: an **AD623** instrumentation amp (gain 1 + 100 kΩ / R3, R3 = 500 Ω + the 10 kΩ **"Inst Amp Gain" potentiometer**, so 10.5–201×), then a **TLC2272** stage (gain −100), with a high-pass at **~0.48 Hz**, a low-pass at **~40.2 Hz** and a **2.5 V** bias (the output's resting level). Total gain: ~1050–20100× depending on the pot, possibly different per board. `AMP_GAIN` holds a placeholder (1990; earlier bench tests suggested ~380), so **measure it with the app's Calibration mode** ([04](04_stress_app.md#calibration-mode-amp-gain)). The filters roll off gently; Calibration mode's frequency response measures them. |
-| **Voltage dividers** (2) | 10 kΩ + 20 kΩ per channel. They scale the amp's 0–5 V output down to the ADC's 0–3.1 V range. |
+| **Amp boards** (2) | One per channel (Ty's analog front end, "AFE"; details below). Each amplifies the tiny difference between its electrode and the reference, filters it to ~0.45–45 Hz, and centers it on **1.65 V** (half its 3.3 V supply). Gain set by the **"Inst Amp Gain" trimmer**: about 300× and up, possibly different per board. `AMP_GAIN` holds a placeholder (1990), so **measure it with the app's Calibration mode** ([04](04_stress_app.md#calibration-mode-amp-gain)). |
+| **Central board** | The breadboard that holds the XIAO: the LiPo battery and its **battery switch**, the **amp switch** (powers the amp boards), the **Trigger button**, two indicator LEDs, and the wires to the amp boards. See [The central board](#the-central-board). |
 | **XIAO ESP32S3 Sense** | The microcontroller with camera and microSD slot (the "Sense" expansion board, pressed onto the XIAO) |
 | **microSD card** | FAT32, 32 GB or smaller works best. Stages 5 and 8 save photos and logs to it; both also run without one. |
 | **Antenna** | The small clip-on antenna for the XIAO's WiFi. Only needed for BROWSER mode (WiFi file browser). |
 
+## The amp boards (Ty's analog front end)
+
+From Ty's schematic ("EEG Wearable, BMED 3500") and component list. Both
+boards are the same; the part names are channel 1's (channel 2: R6–R10, C3–C4, U3–U4).
+
+```
+ electrodes          AD623 instrumentation amp      OPA2388 inverting stage          to the XIAO
+ BIO+ (Fp1/Fp2) ──►  gain = 1 + 100 kΩ / R3     ──►  R4 16 kΩ + C1 22 µF in series ──► VL (CH1 → A0)
+ BIO− (reference)    R3 = 50 kΩ trimmer              feedback R5 1.6 MΩ ∥ C2 2.2 nF     VR (CH2 → A1)
+ GND (ground)        REF pin = VREF                  + input = VREF                    no divider
+                                    VREF = 3.3 V × R2 / (R1 + R2) = 1.65 V (R1 = R2 = 10 kΩ), buffered by an OPA2388
+```
+
+| What | Value | Where it comes from |
+|---|---|---|
+| Supply | **3.3 V**, from the XIAO's 3V3 pin (through the amp switch) | the schematic's Vdd |
+| Resting level (VREF) | **1.65 V** = half the supply | R1 = R2 = 10 kΩ (channel 2: R8 = R9 = 11 kΩ) |
+| Instrumentation amp | AD623, gain 1 + 100 kΩ / R3 | R3 = 50 kΩ trimmer ("Inst Amp Gain") |
+| Second stage | OPA2388, gain −R5 / R4 = **−100** | R5 1.6 MΩ, R4 16 kΩ |
+| High-pass | 1 / (2π · R4 · C1) ≈ **0.45 Hz** | R4 16 kΩ, C1 22 µF |
+| Low-pass | 1 / (2π · R5 · C2) ≈ **45 Hz** | R5 1.6 MΩ, C2 2.2 nF |
+| Total gain | (1 + 100 kΩ / R3) × 100: **300× with the trimmer at 50 kΩ**, more as it turns down | **measure it** (Calibration mode) |
+| Output range | 0–3.3 V around 1.65 V, so at most ~3 Vpp | the supply |
+
+- The PCB says **TLC2272** (its footprint), but the boards carry an **OPA2388**
+  on a small green adapter: the TLC2272 needs more than 3.3 V.
+- The component list has a second set of filter values (33 kΩ / 10 µF and
+  3.3 MΩ / 1.2 nF: 0.48 Hz and 40.2 Hz). The schematic uses the values above.
+  Calibration mode's frequency response shows which ones are on your boards.
+- Ty's bench test (in the progress report) ran the boards on **5 V**, not
+  3.3 V, and its 1–20 Hz readings sat at the supply limit (clipped). On the
+  real 3.3 V supply the output can only swing ~3 V, so calibrate with a small
+  input (about 0.2 Vpp from the generator).
+
+## The central board
+
+The breadboard that holds the XIAO (Ty's "Central Board Wiring" drawing and
+the schematic's XIAO part):
+
+| Part | Connected to | What it does |
+|---|---|---|
+| LiPo battery (3.7 V) | **battery switch** → the XIAO's BAT+ / BAT− pads (underneath) | runs the XIAO with no laptop; charges from USB-C while the switch is on. Red LED = battery on. |
+| XIAO 3V3 | **amp switch** → the + rail → each amp board's power wire | powers the amp boards. Blue LED = amp power on. |
+| XIAO GND | − rail → each amp board's GND | the common ground |
+| Amp board outputs | straight to **A0** (CH1, Fp1) and **A1** (CH2, Fp2) | the EEG |
+| **Trigger** button | **D4** to GND, 10 kΩ pull-up from the amp rail | takes photos in the camera programs (like BOOT) |
+| 10 kΩ resistor | from the amp rail to **D3** | the sleep-switch pin of env:eeg_test |
+
+**Power-up order:** battery switch first, then the amp switch. **Keep the amp
+switch on whenever you use the board.** Because the D3 and D4 pull-ups hang on
+the amp rail, with the amp switch **off**:
+- D3 reads LOW, which is the "sleep" signal for env:eeg_test: that program goes
+  into deep sleep and **its USB port disappears** (no COM port, uploads fail;
+  the LEDs still light). Turn the amp switch on and it wakes up.
+- D4 reads LOW: the Trigger button doesn't work, and switching the amp switch
+  off can count as one press.
+
+(The schematic draws the sleep switch as its own switch, SW1, with the pull-up
+on the 3.3 V supply. Check which one your board has: with the amp switch off
+and env:eeg_test running, does the COM port vanish?)
+
 ## Wiring the two amp boards
 
-Each amp output goes to its own pin through its own divider:
+Each amp output goes **straight** to its own pin: no divider, because the
+3.3 V amp boards can't put out more than the ADC can take.
 
 ```
-  Amp board 1 OUT ──[ 10 kΩ ]──┬──── A0 (D0) on the XIAO      = channel 1 = Fp1
-                               │
-                           [ 20 kΩ ]
-                               │
-  Amp board 1 GND ─────────────┴──── GND on the XIAO
+  Amp board 1 OUT (VL) ─────────────── A0 (D0) on the XIAO      = channel 1 = Fp1
+  Amp board 1 power   ─── + rail (XIAO 3V3, through the amp switch)
+  Amp board 1 GND     ─── − rail (XIAO GND)
 
-  Amp board 2: the same, with its own 10 kΩ + 20 kΩ, to A1 (D1) = channel 2 = Fp2.
-  Its GND goes to the same XIAO GND.
+  Amp board 2: the same, its output (VR) to A1 (D1) = channel 2 = Fp2.
 ```
 
-- **10 kΩ from the amp output to the pin, 20 kΩ from the pin to GND.** The
-  pin then sees 20 / (10 + 20) = **0.667** of the amp output. The amp's 2.5 V
-  middle becomes about **1.67 V**, and the pin stays under the ADC's top
-  of about 3.1 V. If the two resistors are swapped, the signal sits at 0.83 V
-  and you lose range.
-- **Never connect an amp output straight to A0 or A1.** More than about
-  3.6 V can damage the pin.
 - **Connect the grounds.** Both amp boards' GND must be wired to a XIAO GND
   pin. The ADC measures each pin against the XIAO's GND, so without this wire
   the readings float, drift and pick up a lot of 60 Hz.
+- **Never feed an amp board from 5 V while its output is wired straight to A0/A1.**
+  A 5 V board can put out more than the pin's ~3.6 V limit. (The PCB has a
+  pin labeled 5V; on our build it gets the XIAO's 3.3 V.)
 - Keep the wires short and away from the USB cable and the charger.
-- Optional: 100 nF from each ADC pin to GND makes the readings steadier. With
-  the divider it only filters out frequencies above about 240 Hz.
-- Other resistors? Change `DIVIDER_R_TOP_OHMS` and `DIVIDER_R_BOTTOM_OHMS`
-  in `include/hardware_config.h`. The divider ratio and the total gain are
-  recalculated from them in every program.
+- Don't add a capacitor straight from A0/A1 to GND: with no resistor in front
+  of it (the old divider was that resistor), it loads the op amp's output
+  directly, which can make it oscillate.
+- A board with a divider? Set `DIVIDER_R_TOP_OHMS` and `DIVIDER_R_BOTTOM_OHMS`
+  in `include/hardware_config.h` (0 for R_TOP = no divider, our case). The
+  divider ratio and the total gain are recalculated from them everywhere.
 
 ## The numbers: from electrode to ADC
 
 ```
- electrode  ─► amp (× AMP_GAIN = 1990) ─► divider (× 0.667) ─► ADC pin (mV)
-     1 µV  ─────────────────────────────────────────────────►  1.327 mV
+ electrode  ─► amp board (× AMP_GAIN = 1990, placeholder) ─► ADC pin (mV)
+     1 µV  ────────────────────────────────────────────────►  1.99 mV
 ```
 
-- **Total gain** = `AMP_GAIN` × `DIVIDER_RATIO` = 1990 × 0.667 = **1327**.
-- **µV at the electrodes = mV at the ADC × 1000 / 1327**, so 1 mV at the ADC
-  is 0.75 µV at the electrodes.
+- **Total gain** = `AMP_GAIN` × `DIVIDER_RATIO` = 1990 × 1.0 = **1990** (until
+  you calibrate: the real gain depends on the trimmer).
+- **µV at the electrodes = mV at the ADC × 1000 / 1990**, so 1 mV at the ADC
+  is 0.50 µV at the electrodes.
 - Real EEG is tens of µV, which is tens of mV at the ADC, on top of the
-  ~1670 mV middle level.
-- All these numbers are in **one file**: `include/hardware_config.h`. If you
-  measure a different gain, change `AMP_GAIN` there and re-upload the program
-  you use. The laptop app can also use a separate gain per channel: the gains
-  Calibration mode saved (`python/stress_task/calibration.json`), or
-  `CHANNEL_AMP_GAINS` in `python/stress_task/app_settings.py`, which wins.
+  ~1650 mV resting level.
+- All these numbers are in **one file**: `include/hardware_config.h`
+  (`AMP_GAIN`, the divider, `AFE_SUPPLY_MV`, `AFE_BIAS_MV`). If you measure a
+  different gain, change `AMP_GAIN` there and re-upload the program you use.
+  The laptop app reads them from that file too. It can also use a separate
+  gain per channel: the gains Calibration mode saved
+  (`python/stress_task/calibration.json`), or `CHANNEL_AMP_GAINS` in
+  `python/stress_task/app_settings.py`, which wins.
 - **Which units the board sends:** Stage 7 streams **mV at the ADC pin** (after
-  the divider and the board's 80 Hz digital anti-aliasing filter, DC included).
-  AFE (amp board) output mV = ADC mV ÷ 0.667. µV at the electrodes = ADC mV ×
-  1000 / (`AMP_GAIN` × 0.667). `AMP_GAIN` is electrode → amp board output,
-  **before** the divider, and that is what Calibration mode measures.
+  the board's 80 Hz digital anti-aliasing filter, DC included). With no divider
+  that is also the amp board (AFE) output. µV at the electrodes = ADC mV ×
+  1000 / (`AMP_GAIN` × `DIVIDER_RATIO`). `AMP_GAIN` is electrode → amp board
+  output, and that is what Calibration mode measures.
 
 **Measuring the gain (Calibration mode):** with **no person connected**, a
 function generator feeds the amp inputs through a 100 kΩ / 100 Ω attenuator
-(÷ ~1001, so 1 Vpp becomes ~1 mVpp, EEG-sized). The app fits a sine at the
-known frequency to what the board streams, undoes the divider, and divides the
-output Vpp by the input Vpp. Details: [04](04_stress_app.md#calibration-mode-amp-gain).
+(÷ ~1001, so 0.2 Vpp becomes ~200 µVpp, EEG-sized). The app fits a sine at the
+known frequency to what the board streams and divides the output Vpp by the
+input Vpp. Details: [04](04_stress_app.md#calibration-mode-amp-gain).
 
 ## XIAO pins used
 
@@ -93,7 +152,8 @@ output Vpp by the input Vpp. Details: [04](04_stress_app.md#calibration-mode-amp
 |---|---|---|---|
 | A0 / D0 | 1 | EEG channel 1 (Fp1) | `include/hardware_config.h` |
 | A1 / D1 | 2 | EEG channel 2 (Fp2) | `include/hardware_config.h` |
-| D3 | 4 | Sleep switch to GND (env:eeg_test only, optional) | `include/hardware_config.h` |
+| D3 | 4 | Sleep switch to GND (env:eeg_test only); on the central board, its pull-up hangs on the amp switch | `include/hardware_config.h` |
+| D4 | 5 | **Trigger** button on the central board (to GND; reads LOW while pressed): a trigger in the camera programs, like BOOT | `include/hardware_config.h` |
 | BOOT button | 0 | Manual trigger in the camera programs (reads LOW while pressed) | `include/hardware_config.h` |
 | SD card (on the Sense board) | 21 (CS), 7 (SCK), 8 (MISO), 9 (MOSI) | microSD, read at 4 MHz | `include/hardware_config.h` |
 | Camera (on the Sense board) | 10, 38–40, 47, 48, 11–18 | the official camera pin map | `include/camera_pins.h` (included by `hardware_config.h`) |
@@ -106,18 +166,24 @@ can wake the chip from deep sleep, which is why the sleep switch is on D3.
 
 - **USB-C** from the laptop powers the XIAO and gives the Serial connection.
   With electrodes on a person, the laptop must be **on battery**.
-- A **battery** on the XIAO's BAT pads charges from USB-C by itself (the red
-  LED is the charge LED). Use the sleep switch (env:eeg_test) or unplug to
-  stop the program while charging.
-- The **amp boards** get their power as their design says. If they take it
-  from the XIAO, the ground connection is already there.
+- The central board's **LiPo battery** (3.7 V; the component list says
+  1200 mAh) feeds the XIAO's BAT pads through the **battery switch**, so the
+  board runs with no laptop (env:live_stress). It charges from USB-C while the
+  battery switch is on (the XIAO's own red LED is the charge LED). Time one
+  run on a full charge before relying on it; the camera uses the most power.
+- The **amp boards** run on the XIAO's 3.3 V through the **amp switch**, so
+  their ground is the XIAO's.
 
-## Sleep switch (optional, env:eeg_test)
+## Sleep switch (env:eeg_test)
 
-A plain on/off switch between **D3** and **GND**: switch **open = the program
-runs**, **closed = deep sleep** (almost no power; the battery still charges).
-No resistor is needed. While asleep the USB serial port disappears, so open
-the switch before uploading. A board without a switch just runs.
+A switch between **D3** and **GND**: **open = the program runs**, **closed =
+deep sleep** (almost no power; the battery still charges). While asleep the
+USB serial port disappears, so open it before uploading. A board without a
+switch just runs (the chip's own pull-up keeps D3 HIGH).
+
+On the **central board**, D3 has a 10 kΩ pull-up that hangs on the amp
+switch, so **amp switch off = asleep, amp switch on = runs** (see
+[The central board](#the-central-board)). Only env:eeg_test uses D3.
 
 ## Good to know
 

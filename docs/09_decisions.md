@@ -60,7 +60,7 @@ EEG-sized input we know exactly (scope + resistor values). Fitting a sine of
 the **known** frequency (sine + cosine + offset, least squares) measures its
 size even with noise and hum on top, far more steadily than peak-to-peak or an
 FFT bin, and gives the DC level and the noise as by-products. The first 2 s
-are thrown away (the 0.48 Hz high-pass settles), clipped measurements give no
+are thrown away (the ~0.45 Hz high-pass settles), clipped measurements give no
 gain at all, and the gain is saved at 10 Hz, the flat middle of the band.
 No person may be connected: the generator is mains-powered.
 

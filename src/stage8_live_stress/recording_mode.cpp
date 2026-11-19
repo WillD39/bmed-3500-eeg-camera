@@ -117,7 +117,7 @@ bool sendTrigger(float score, TriggerSource source) {
 
 const char *triggerSourceName(TriggerSource source) {
   switch (source) {
-    case TRIGGER_FROM_BUTTON: return "BOOT button";
+    case TRIGGER_FROM_BUTTON: return "a button (BOOT or Trigger)";
     case TRIGGER_FROM_SERIAL: return "Serial 't'";
     case TRIGGER_FROM_EEG:    return "EEG stress detector";
     default:                  return "unknown";

@@ -26,8 +26,8 @@ result:** one PASS line per check and `ALL 13 CHECKS PASSED`.
 |---|---|
 | analysis self_check | the filters and Welch spectrum equal scipy's; the exported model files agree; the test vector recomputes exactly |
 | check_firmware | Stage 8's live logic, simulated with the board's fake signal: relaxed p ≈ 0.30 and no triggers; stressed → a trigger ~6 s later |
-| capture_self_check | Capture mode's numbers on a known sine (RMS 14.14 µV, peak 10 Hz, mobility 0.251 …) + the simulated board (noise floor ~0.5 µV, eyes closed +7 to +10 dB alpha) |
-| calibration_self_check | Calibration mode's sine fit on a known sine; a full simulated sweep on both channels recovers the simulator's true gains within 0.5% and the −3 dB cutoffs (~0.47 / ~42 Hz); clipping gives no gain; a wrong frequency is flagged; which gain the app uses (manual → calibration.json → board) |
+| capture_self_check | Capture mode's numbers on a known sine (RMS 14.14 µV, peak 10 Hz, mobility 0.251 …) + the simulated board (noise floor ~0.4 µV, eyes closed +7 to +10 dB alpha) |
+| calibration_self_check | Calibration mode's sine fit on a known sine; a full simulated sweep on both channels recovers the simulator's true gains within 0.5% and the −3 dB cutoffs (~0.45 / ~47 Hz); clipping gives no gain; a wrong frequency is flagged; which gain the app uses (manual → calibration.json → board) |
 | test_link_backend | arithmetic questions, fake EEG, recording, lost samples, board restart, stalled stream |
 | test_session_flow (+ `--abort`) | a whole study session with a robot participant, and one stopped with Esc |
 | test_capture_mode | Capture mode: 5 captures, the table, Compare, the saved files |
@@ -53,11 +53,13 @@ electrodes are on someone).
 
 ### Step A: amp boards alone: `env:eeg_test`
 
-1. Pick `env:eeg_test`, Upload, Serial Monitor.
-2. Type `h`. **Good:** both pins about **1670 mV** (0 mV = no amp signal reaching
+1. Central board: battery switch on, then the **amp switch on** (with it off,
+   env:eeg_test goes to sleep and the COM port disappears). Pick
+   `env:eeg_test`, Upload, Serial Monitor.
+2. Type `h`. **Good:** both pins about **1650 mV** (0 mV = no amp signal reaching
    the pin; ~3100 = stuck at the top).
 3. Type `g`, then `f` (the board's own fake signal). **Good:** after 2 s, alpha
-   ~256 µV² (CH1) / ~64 µV² (CH2), peak **10.0 Hz**. Type `g` again for the real pins.
+   ~114 µV² (CH1) / ~28 µV² (CH2), peak **10.0 Hz**. Type `g` again for the real pins.
 4. **Short the amp inputs** (no person), type `n`, wait 10 s. **Write down** the
    RMS noise at the electrodes (µV) for both channels. **Good:** a few µV or
    less. Tens of µV means wiring, grounding or 60 Hz trouble.
@@ -74,20 +76,22 @@ Needs a function generator and an oscilloscope. **No person connected**: the
 function generator is mains-powered.
 
 1. Bench: function generator → 100 kΩ / 100 Ω attenuator → the amp inputs of
-   **one** channel. Scope on the generator output: set a sine at **10 Hz**, about
-   **1 Vpp** (≈ 1 mVpp at the amp), and write down the measured Vpp. Measure
+   **one** channel (BIO+; BIO− and GND to the generator ground). Generator
+   output on High-Z; scope on the generator output: set a sine at **10 Hz**,
+   about **0.2 Vpp** (≈ 200 µVpp at the amp), and write down the measured Vpp. Measure
    R_bottom with a multimeter if you can.
 2. Pick `env:stream`, Upload, **close the Serial Monitor**,
    `python\.venv\Scripts\activate`, `python python\stress_task\stress_task.py`.
 3. EEG source = the XIAO's COM port → **Calibration (amp gain)** → tick
    **No person is connected** → channel, 10 Hz, the generator Vpp, the
    resistors → **Measure**. **Good:** the dots sit on the fitted sine, no
-   CLIPPED, DC within a few hundred mV of 2.5 V, rate ~250/s. CLIPPED → lower the
-   generator amplitude and measure again.
+   CLIPPED, DC within a few hundred mV of 1.65 V, rate ~250/s. CLIPPED → lower the
+   generator amplitude and measure again; a tiny, noisy sine → raise it.
 4. Measure 10 Hz 2–3 times per channel (they should agree within ~1%), then
    move the generator to the other channel.
 5. Optional, the frequency response: the sweep 0.2 … 80 Hz on each channel →
-   **Plot frequency response**. **Good:** cutoffs near ~0.5 Hz and ~42 Hz.
+   **Plot frequency response**. **Good:** cutoffs near ~0.45 Hz and ~47 Hz
+   (~0.5 / ~42 Hz if the boards carry the component list's other values).
 6. **Save gains** → the app uses them from now on. Copy the printed
    `include/hardware_config.h` line into the file; rebuild and re-upload the
    programs you use (env:stream at least) before Step B.
@@ -133,6 +137,8 @@ function generator is mains-powered.
 
 Pick `env:camera`, Upload, Serial Monitor. Wait 5 s, type `t` or press BOOT.
 **Good:** `[EVENT 01]`, four `[SD] Saved ... event_01_?.jpg`, `[CSV] Added to events.csv`.
+On the central board (amp switch on), wait 10 s and press the **Trigger**
+button: `[BUTTON] Trigger pressed ... -> sending trigger`, then `[EVENT 02]`.
 
 ---
 
@@ -143,11 +149,12 @@ Everything in section 2, plus:
 **env:eeg_test**
 - Fake signal: `s` moves the peak to 20.0 Hz and beta/alpha to several hundred;
   `n` with the fake on gives ~21.8 / 11.7 mV RMS.
-- Noise test both ways: ADC only (AA battery into the divider) and whole chain
+- Noise test both ways: ADC only (AA battery on A0/A1, amp board unplugged) and whole chain
   (amp inputs shorted). Compare to see which part adds the noise.
 - Live plot page: filter sliders change the colored line; the FFT shows 60 Hz
   before and after the notch.
-- Sleep switch (if wired): closing it sleeps within 0.2 s; opening restarts.
+- Sleep switch: closing it (on the central board: the amp switch **off**) sleeps
+  within 0.2 s and the COM port disappears; opening it (amp switch on) restarts.
 
 **env:stream + the app**
 - `Simulated (no board)`: a full Quick test runs with no hardware.
@@ -170,6 +177,11 @@ Everything in section 2, plus:
   recording mode**.
 - **BOOT button:** every press prints `B pressed` / `B released`; `b` while
   holding BOOT says `LOW = pressed`.
+- **Trigger button** (central board, amp switch on): the start-up lines say
+  `Trigger button (D4) = 1 (HIGH = not pressed - correct)`; each press prints
+  `Trigger pressed` and saves an event (`source = button`). With the amp switch
+  off, start-up says `LOW` and the button does nothing; with the XIAO off the
+  central board, D4 reads HIGH and nothing triggers by itself.
 - **Power-up always records:** in BROWSER mode, press RESET → it comes back in
   RECORDING mode with WiFi off.
 
@@ -180,13 +192,15 @@ Everything in section 2, plus:
 Carried over from the November hand-off notes (`archive/notes/`):
 
 1. **Measure the real amp gain** before recording anyone. `AMP_GAIN` is 1990
-   (a placeholder; earlier bench tests suggested the "Inst Amp Gain" pot was
-   nearer **380×**). Use the app's **Calibration mode** (Step B0 above, **no
+   (a placeholder; Ty's bench notes show ~1000–5000× depending on the "Inst
+   Amp Gain" trimmer). Use the app's **Calibration mode** (Step B0 above, **no
    person connected**): **Save gains** stores both channels' gains in
    `python/stress_task/calibration.json` (the app uses them from then on) and
    prints the `include/hardware_config.h` line (one gain for both channels: the
    average). Re-upload. Sessions already recorded with the wrong gain: fix
-   `amp_gain` and `total_gain` in their `meta.json`. Still open: the analysis
+   `amp_gain` and `total_gain` in their `meta.json`. Sessions and captures
+   recorded **before 2026-11-19** also say `divider_ratio` 0.667, but the boards
+   have no divider: set it to 1.0 (and `total_gain` = `amp_gain`). Still open: the analysis
    and Stage 8 use one gain for both channels; if the two boards differ a
    lot, they need per-channel gains.
 2. **Run Stage 8's C++ on the laptop once:** `pip install ziglang`, then

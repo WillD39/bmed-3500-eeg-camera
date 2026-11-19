@@ -60,7 +60,7 @@ enough that the board can react within seconds and that a blink spoils only
 one section. See [09_decisions.md](09_decisions.md#4-second-sections).
 
 ### 3. Filter each section on its own
-Subtract the section's mean (removes the ~1670 mV DC level), then:
+Subtract the section's mean (removes the ~1650 mV DC level), then:
 - **band-pass 1–40 Hz**: Butterworth, order 4 on each edge (a 4th-order
   high-pass at 1 Hz + a 4th-order low-pass at 40 Hz)
 - **60 Hz notch**, Q = 10

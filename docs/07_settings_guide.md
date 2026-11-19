@@ -22,11 +22,14 @@ Every setting you might change: **where** it is, its **current value**, what it
 
 | Setting | Value | What it does | Safe range | If it's wrong |
 |---|---|---|---|---|
-| `AMP_GAIN` | 1990.0 | Gain of one amp board (electrode → amp output, before the divider). **Measure it** with the app's Calibration mode ([04](04_stress_app.md#calibration-mode-amp-gain)); "Save gains" prints the line to paste. One value for both channels. | the measured value (placeholder 1990; Ty's pot allows ~1050–20100; earlier bench tests suggested ~380) | Every µV number is off by the same factor: noise test, Capture mode, the analysis' and Stage 8's rejection limits (blinks/flat/60 Hz). The stress features themselves don't change. |
-| `DIVIDER_R_TOP_OHMS`, `DIVIDER_R_BOTTOM_OHMS` | 10000, 20000 | The divider resistors (amp → pin, pin → GND). `DIVIDER_RATIO` and `TOTAL_GAIN` are computed from them. | the real resistor values | µV numbers off; with swapped resistors the signal sits at 0.83 V and clips sooner. |
+| `AMP_GAIN` | 1990.0 | Gain of one amp board (electrode → amp output). **Measure it** with the app's Calibration mode ([04](04_stress_app.md#calibration-mode-amp-gain)); "Save gains" prints the line to paste. One value for both channels. Also read by the laptop app's simulated board. | the measured value (placeholder 1990; the 50 kΩ trimmer allows ~300× and up; Ty's bench notes show ~1000–5000×) | Every µV number is off by the same factor: noise test, Capture mode, the analysis' and Stage 8's rejection limits (blinks/flat/60 Hz). The stress features themselves don't change. |
+| `DIVIDER_R_TOP_OHMS`, `DIVIDER_R_BOTTOM_OHMS` | 0, 20000 | A divider between the amp output and the pin (amp → pin, pin → GND). **0 for R_TOP = no divider** (our 3.3 V boards: ratio 1.0). `DIVIDER_RATIO` and `TOTAL_GAIN` are computed from them; the app reads them too. | 0 / any (no divider), or the real resistor values (an old 5 V design: 10000 / 20000) | µV numbers off by the ratio (until calibrated: calibration measures gain × divider together). |
+| `AFE_SUPPLY_MV` | 3300.0 | The amp boards' supply (the XIAO's 3V3). The simulated board keeps its amp output inside 0 .. this. | the real supply | Only the simulated board clips at the wrong level. |
+| `AFE_BIAS_MV` | 1650.0 | The amp output's resting level (VREF = supply / 2, from R1 = R2). Stage 6's `h` says "expect about" this × the divider ratio; Calibration mode reports each DC level against it. | supply / 2 | Wrong "expect about" hint and "DC − 1.65 V" column; nothing is computed from it. |
 | `EEG_CH1_PIN`, `EEG_CH2_PIN` | `A0`, `A1` | The pins of channel 1 (Fp1) and 2 (Fp2) | ADC1 pins only (A0–A5 = GPIO 1–6) | No signal (flat line), or WiFi interferes (ADC2 pins). |
 | `CH1_ELECTRODE_NAME`, `CH2_ELECTRODE_NAME` | `"Fp1"`, `"Fp2"` | Names Stage 7 reports to the app (in `meta.json`) | any short text | Only labels. |
-| `SLEEP_SWITCH_PIN` | `D3` | Sleep switch pin (env:eeg_test) | D0–D5 or D8–D10 (GPIO 0–21 can wake the chip; not D0/D1, the EEG) | The switch doesn't sleep/wake. |
+| `SLEEP_SWITCH_PIN` | `D3` | Sleep switch pin (env:eeg_test). On the central board its 10 kΩ pull-up hangs on the amp switch: amp switch off = asleep. | D0–D5 or D8–D10 (GPIO 0–21 can wake the chip; not D0/D1, the EEG) | The switch doesn't sleep/wake. |
+| `TRIGGER_BUTTON_PIN` | `D4` | The central board's Trigger button (to GND, 10 kΩ pull-up): a trigger in env:camera and env:live_stress, like BOOT | a free pin: not D0/D1 (EEG), D8–D10 (SD card) | The button does nothing, or a floating pin gives false triggers. |
 | `SAMPLE_RATE_HZ` | 250 | Samples per second per channel, everywhere | **don't change** without retraining: the model, filters and Python all assume 250 | Stage 8 refuses to build (`stress_model.h was made for a different sample rate`); recordings at another rate are rejected by the analysis. |
 | `OVERSAMPLE_FACTOR` | 8 | ADC runs this many times faster (2000/s), then every 8th value is kept | 1–16 (1 = off; 16 if `h` shows no late readings) | Too low: mains harmonics fold into the EEG band. Too high: "late ADC readings", lost samples. |
 | `ANTI_ALIAS_CUTOFF_HZ`, `ANTI_ALIAS_ORDER` | 80, 8 | Low-pass at the fast ADC rate, before keeping every 8th value | cutoff 60–100 Hz (< 125), order 4–8 | Cutoff too high: folding; too low: cuts real EEG/beta. |
@@ -108,7 +111,7 @@ change it through `python/analysis/settings.py` (below).
 | `STOP_TIMEOUT_MS` | `recording_mode.cpp` | 15000 | Wait for an event to finish before a mode switch | 5000–30000 | - |
 | `SD_RETRY_INTERVAL_MS` | `recording_mode.cpp` | 10000 | Without a card, look for one this often | 5000–60000 | Each look takes ~1 s. |
 | `POWER_UP_ALWAYS_RECORDS` | `stage5_main.cpp`, `stage8_main.cpp` | true | Power-up/RESET/upload always starts in RECORDING | keep true near electrodes | false: BROWSER (WiFi on) can return after power-off. |
-| `BUTTON_DEBOUNCE_MS`, `BUTTON_POLL_MS` | `stage5_main.cpp`, `stage8_main.cpp` | 50, 5 | BOOT button debounce and polling | 20–100, 2–10 | Double presses or missed presses. |
+| `BUTTON_DEBOUNCE_MS`, `BUTTON_POLL_MS` | `stage5_main.cpp`, `stage8_main.cpp` | 50, 5 | BOOT and Trigger button debounce and polling | 20–100, 2–10 | Double presses or missed presses. |
 | `NVS_NAMESPACE` | `stage5_main.cpp` / `stage8_main.cpp` | `"stage5"` / `"stage8"` | Where the mode and boot counter are kept | ≤ 15 characters, different per program | Programs share/overwrite each other's saved mode. |
 | `CAMERA_WARMUP_MS` | `src/camera_common/camera.cpp` | 3000 | Frames thrown away after the camera starts | 1000–5000 | Short: first photos dark/tinted. |
 | `defaultCameraSettings()` | `src/camera_common/camera.cpp` | VGA, quality 12, brightness +1, AE +1, gain ceiling 16× … | Camera settings without `/camera_settings.json` | the page's ranges | Dark or large photos. |
@@ -150,17 +153,21 @@ change it through `python/analysis/settings.py` (below).
 | `CAPTURE_BANDS` | delta 1–4, theta 4–8, alpha 8–13, beta 13–30, gamma 30–40 | Capture mode's bands | inside 1–40 Hz (the filter) | Bands above 40 Hz read only filter leftovers. |
 | `CAPTURE_FILTER_WARMUP_S` | 1.0 | Extra second recorded and left out | 1–2 | 0: peak-to-peak inflated by the filter's start-up. |
 | `CALIBRATION_SECONDS` | 10 | Calibration mode: recording length of one measurement (editable on screen) | 5–60 | Short: fewer cycles, noisier gain at low frequencies. |
-| `CALIBRATION_SETTLE_S` | 2 | Calibration mode: first seconds thrown away (the amp's 0.48 Hz high-pass settles after a change) | 2–5 (must stay below the recording length) | 0: the start-up step distorts the fit, gain off at low frequencies. |
+| `CALIBRATION_SETTLE_S` | 2 | Calibration mode: first seconds thrown away (the amp's ~0.45 Hz high-pass settles after a change) | 2–5 (must stay below the recording length) | 0: the start-up step distorts the fit, gain off at low frequencies. |
 | `CALIBRATION_MIN_CYCLES` | 5 | Low frequencies record longer: at least this many cycles after the settle time (0.2 Hz → 27 s) | 3–10 | Too few cycles: the fit can't separate the sine from drift. |
 | `CALIBRATION_DEFAULT_HZ` | 10.0 | The test frequency the screen starts with | any in the sweep | - |
 | `CALIBRATION_REFERENCE_HZ` | 10.0 | "Save gains" uses the measurements at this frequency (median); the frequency response's −3 dB line is relative to it | 5–20 (the flat middle of the band) | Near a cutoff: the saved gain is too low for most EEG frequencies. |
 | `CALIBRATION_SWEEP_HZ` | 0.2, 0.5, 1, 2, 5, 10, 20, 30, 40, 50, 60, 80 | The suggested sweep (frequency list and hint on screen) | below 125 Hz (half the sample rate) | Above 125 Hz the signal folds to a different frequency. |
 | `CALIBRATION_R_TOP_OHMS`, `CALIBRATION_R_BOTTOM_OHMS` | 100000, 100 | Default attenuator resistors (generator → amp input → ground); editable on screen | the measured resistor values | The input µVpp, and so the gain, are off by the same factor. |
-| `CALIBRATION_AFE_BIAS_MV` | 2500.0 | The amp output's resting level; the DC offset is reported against it | the real bias (2.5 V) | Only the "DC − 2.5 V" column is off. |
 | `CALIBRATION_FREQUENCY_TOLERANCE` | 0.01 | Warn if a frequency within ±3% fits >1% better (the generator isn't at the typed frequency) | 0.005–0.05 | Too small: false warnings from noise. |
 | `CALIBRATION_RATE_TOLERANCE` | 0.02 | Warn if the measured sample rate is >2% off 250/s | 0.01–0.05 | - |
 | `CALIBRATION_FOLDER` | `<project>/data_captures/calibration` | Where calibration sessions are saved | must stay git-ignored | - |
 | `CALIBRATION_FILE` | `python/stress_task/calibration.json` | The gains "Save gains" stores (git-ignored: it belongs to your bench, not the repo) | must stay git-ignored | - |
+
+**Hardware numbers the app needs** (`AFE_BIAS_MV`, `AFE_SUPPLY_MV`, `AMP_GAIN`,
+the divider resistors, `ADC_MAX_MV`) are not copied here: `app_settings.py`
+reads them from `include/hardware_config.h` (`hardware_constant()`). Change
+them there.
 
 `TIME_DOMAIN_FEATURES` (RMS, peak-to-peak, variance, zero crossings, Hjorth
 mobility and complexity) is a list of functions at the top of
@@ -171,9 +178,13 @@ mobility and complexity) is a list of functions at the top of
 `AMP_NOISE_UV` 0.5, `HUM_UV` 0.5, `STRESS_ALPHA` 0.5, `STRESS_BETA` 2.0,
 `MODE_FACTORS` (eyes closed: alpha × 3; shorted: no EEG). For Calibration mode:
 `CAL_GAINS` (1000, 1200: the simulated amp boards' mid-band gains),
-`CAL_HPF_HZ` 0.48, `CAL_LPF_HZ` 40.2, `CAL_BIAS_MV` 2500, `CAL_DIVIDER` 2/3,
-`CAL_NOISE_MV` 2.0, `CAL_HUM_MV` 0.5, `CAL_AFE_MAX_MV` 5000, and the board's 80 Hz
-anti-aliasing filter (`BOARD_AA_HZ`, `BOARD_AA_ORDER`).
+`CAL_HPF_HZ` 0.452 and `CAL_LPF_HZ` 45.2 (computed from Ty's schematic: 16 kΩ /
+22 µF and 1.6 MΩ / 2.2 nF), `CAL_NOISE_MV` 2.0, `CAL_HUM_MV` 0.5. Everything
+the real board decides is read from `include/hardware_config.h`, never copied:
+the resting level (`CAL_BIAS_MV` = `AFE_BIAS_MV`), the supply (`CAL_AFE_MAX_MV`
+= `AFE_SUPPLY_MV`), the divider (`CAL_DIVIDER`), `AMP_GAIN` (the fake EEG's
+`TOTAL_GAIN` and its `info` line), `ADC_MAX_MV` and the 80 Hz anti-aliasing filter
+(`BOARD_AA_HZ`, `BOARD_AA_ORDER`).
 
 ## The analysis and the model: `python/analysis/settings.py`
 

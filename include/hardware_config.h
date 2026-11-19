@@ -6,7 +6,9 @@
 //     env:camera (Stage 5), env:eeg_test (Stage 6), env:stream (Stage 7),
 //     env:live_stress (Stage 8)
 // and so does the laptop test of Stage 8's stress math
-// (tools/stage8_host_test, via python -m analysis.check_firmware).
+// (tools/stage8_host_test, via python -m analysis.check_firmware). The laptop
+// app (python/stress_task/app_settings.py) and python -m analysis.check_firmware
+// read numbers straight from this file, so they are never copied.
 // Change a number here and it changes in every program: rebuild and upload
 // the program you use. Settings that only matter to ONE program (trigger
 // cooldown, FFT window, baseline length, ...) stay at the top of that program.
@@ -60,8 +62,23 @@ const uint8_t EEG_CH2_PIN = A1;  // channel 2 = A1 = D1 = GPIO 2 = electrode Fp2
 // Sleep switch (env:eeg_test only): a toggle switch between this pin and GND
 // puts the board into deep sleep, so a battery can charge. See Stage 6.
 // D3 = GPIO 4. Only GPIO 0 - 21 can wake the ESP32-S3, so D6/D7 can't be used.
+// On Ty's central board this is SW1 "Sleep Switch", with a 10 kOhm pull-up
+// (R11). In the central board's wiring drawing that pull-up is fed by the amp
+// switch, so with the amp switch OFF the pin reads LOW: env:eeg_test sleeps
+// and its USB port disappears. Turn the amp switch on before uploading.
 #ifdef ARDUINO
 const uint8_t SLEEP_SWITCH_PIN = D3;
+#endif
+
+// Trigger button (camera programs: env:camera, env:live_stress): the push
+// button on Ty's central board (SW3 "Trigger", between this pin and GND, with a
+// 10 kOhm pull-up R12). A press does the same as the BOOT button: in RECORDING
+// mode it sends a trigger (4 photos; "button" in events.csv). D4 = GPIO 5.
+// (Its pull-up is fed by the amp switch too: with the amp switch off the pin
+// reads LOW, so the button only works with the amp switch on, and switching
+// the amp switch off can count as one press.)
+#ifdef ARDUINO
+const uint8_t TRIGGER_BUTTON_PIN = D4;
 #endif
 
 // =============================================================================
@@ -101,36 +118,49 @@ const float ANTI_ALIAS_CUTOFF_HZ = 80.0;  // low-pass before keeping every 8th v
 const int ANTI_ALIAS_ORDER = 8;           // very steep: 240 Hz is shrunk about 10,000 times (-79 dB)
 
 // =============================================================================
-//                       VOLTAGE DIVIDER + AMP GAIN
+//               AMP BOARDS: SUPPLY, VOLTAGE DIVIDER, AMP GAIN
 // =============================================================================
-// Each amp board output goes through its own voltage divider before the pin:
-//     amp output ---[ 10 kOhm ]---+--- A0 (or A1)
-//                                 |
-//                             [ 20 kOhm ]
-//                                 |
-//                                GND
-// The pin sees  R_BOTTOM / (R_TOP + R_BOTTOM) = 20 / 30 = 0.667  of the amp
-// output, so the amp's 2.5 V middle becomes ~1.67 V, safely inside the ADC range.
-const float DIVIDER_R_TOP_OHMS    = 10000.0;  // from the amp output to the ADC pin
-const float DIVIDER_R_BOTTOM_OHMS = 20000.0;  // from the ADC pin to GND
-const float DIVIDER_RATIO = DIVIDER_R_BOTTOM_OHMS / (DIVIDER_R_TOP_OHMS + DIVIDER_R_BOTTOM_OHMS);  // 0.667
+// Ty's amp boards (schematic "EEG Wearable, BMED 3500"; see docs/02) run on the
+// XIAO's 3.3 V (its 3V3 pin). Each board's output rests at half the supply
+// (VREF, made by two equal resistors, R1/R2) and can only swing between 0 and
+// 3.3 V, so it is wired STRAIGHT to its pin: there is no voltage divider.
+// (The laptop app and the simulated board read these numbers from this file.)
+const float AFE_SUPPLY_MV = 3300.0;  // the amp boards' supply = the XIAO's 3V3 pin
+const float AFE_BIAS_MV   = 1650.0;  // the amp output's resting level = supply / 2 (VREF)
 
-// Gain of ONE amp board (our design: 1990; the "Inst Amp Gain" pot changes it!).
+// A voltage divider between an amp output and its pin, if a board has one:
+//     amp output ---[ R_TOP ]---+--- A0 (or A1)
+//                               |
+//                          [ R_BOTTOM ]
+//                               |
+//                              GND
+// The pin sees  R_BOTTOM / (R_TOP + R_BOTTOM)  of the amp output.
+// Our boards have NO divider: R_TOP = 0 (a plain wire) makes the ratio exactly 1.
+// (An older design ran the amps on 5 V with a 2.5 V middle and needed a
+// 10 kOhm / 20 kOhm divider, ratio 0.667: 2.5 V became ~1.67 V at the pin. If
+// you ever build that, put 10000.0 and 20000.0 back here.)
+const float DIVIDER_R_TOP_OHMS    = 0.0;      // from the amp output to the ADC pin (0 = no divider)
+const float DIVIDER_R_BOTTOM_OHMS = 20000.0;  // from the ADC pin to GND (not fitted; with R_TOP = 0 the ratio is 1)
+const float DIVIDER_RATIO = DIVIDER_R_BOTTOM_OHMS / (DIVIDER_R_TOP_OHMS + DIVIDER_R_BOTTOM_OHMS);  // 1.0
+
+// Gain of ONE amp board (the "Inst Amp Gain" trimmer changes it!).
 // If you measure the real gain of your boards, put it here. The stress
 // features don't depend on it, but every microvolt number and the "poor
 // signal" limits do. (The laptop app can also use a separate gain per
 // channel: CHANNEL_AMP_GAINS in python/stress_task/app_settings.py.)
-// It is the gain from the electrodes to the amp board's OUTPUT, before the
-// divider below. 1990 is a placeholder: measure it with the stress app's
-// Calibration mode (function generator + attenuator, no person connected).
-// Its "Save gains" button prints the line to paste here (one value for both
-// channels: the average of the two boards). Then rebuild and re-upload.
+// It is the gain from the electrodes to the amp board's OUTPUT (before a
+// divider, if there were one). 1990 is a placeholder: the boards' 50 kOhm
+// trimmer allows about 300x and up, and Ty's bench notes show gains from
+// about 1000x to 5000x+ as the trimmer was turned. Measure it with the stress
+// app's Calibration mode (function generator + attenuator, no person
+// connected). Its "Save gains" button prints the line to paste here (one value
+// for both channels: the average of the two boards). Then rebuild and re-upload.
 const float AMP_GAIN = 1990.0;
 
 // Total analog gain from the electrodes to the ADC pin. Used to turn millivolts
 // at the ADC into microvolts at the electrodes ("input-referred"):
 //     uV at the electrodes = mV at the ADC x 1000 / TOTAL_GAIN
-const float TOTAL_GAIN = AMP_GAIN * DIVIDER_RATIO;  // = 1990 x 0.667 = 1326.7
+const float TOTAL_GAIN = AMP_GAIN * DIVIDER_RATIO;  // = 1990 x 1.0 = 1990 (no divider)
 
 // Top of the ADC range with ADC_11db (ESP32-S3)
 const float ADC_MAX_MV = 3100.0;

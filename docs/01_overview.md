@@ -9,8 +9,8 @@ row, the camera saves the photos it took just before and just after.
 ```
   forehead electrodes          amp boards               XIAO ESP32S3 Sense board
   ┌──────────────┐          ┌─────────────┐          ┌──────────────────────────────┐
-  │ Fp1  (left)  │──────────│ amp board 1 │──divider─│ A0                           │
-  │ Fp2  (right) │──────────│ amp board 2 │──divider─│ A1     stress model          │
+  │ Fp1  (left)  │──────────│ amp board 1 │──────────│ A0                           │
+  │ Fp2  (right) │──────────│ amp board 2 │──────────│ A1     stress model          │
   │ ref / ground │          └─────────────┘          │          │                   │
   └──────────────┘                                   │          ▼ "stressed!"       │
                                                      │ camera ─ photo ring buffer ──┼──► microSD card
@@ -76,7 +76,7 @@ looks like. The second uses that model live on the board.
 
 | Environment | Stage | What it is for |
 |---|---|---|
-| `env:camera` | 5 | The camera alone: photo ring buffer, triggers (BOOT button), WiFi file browser |
+| `env:camera` | 5 | The camera alone: photo ring buffer, triggers (BOOT or Trigger button), WiFi file browser |
 | `env:eeg_test` | 6 | Testing the amp boards: live plot, frequency analysis, noise test |
 | `env:stream` | 7 | Phase 1: streams the EEG to the stress-study app |
 | `env:live_stress` | 8 | Phase 2: the camera + live stress detection |

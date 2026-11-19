@@ -55,8 +55,8 @@
 //   EEG_CH1_PIN = A0 (Fp1 = D0 = GPIO 1), EEG_CH2_PIN = A1 (Fp2 = D1 = GPIO 2)
 //   OVERSAMPLE_FACTOR = 8        the ADC runs 8x faster: 2000 readings/s per channel
 //   ANTI_ALIAS_CUTOFF_HZ = 80    low-pass before keeping every 8th value (ANTI_ALIAS_ORDER = 8)
-//   DIVIDER_R_TOP_OHMS = 10k (amp output -> ADC pin), DIVIDER_R_BOTTOM_OHMS = 20k (ADC pin -> GND)
-//   AMP_GAIN = 1990              gain of one amp board ("Inst Amp Gain" pot!)
+//   DIVIDER_R_TOP_OHMS = 0       no divider: the 3.3 V amp boards go straight to the pins
+//   AMP_GAIN = 1990              gain of one amp board ("Inst Amp Gain" trimmer!)
 //   TOTAL_GAIN = AMP_GAIN x DIVIDER_RATIO   electrodes -> ADC pin
 // The gain MUST match the real amp boards: the features don't depend on it,
 // but the "poor signal" limits are in µV, so a wrong gain makes the quality

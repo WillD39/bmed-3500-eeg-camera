@@ -19,6 +19,7 @@ APP = Path(__file__).resolve().parents[1] / "stress_task"  # the app's files
 sys.path.insert(0, str(APP))
 import stress_task as st  # noqa: E402
 import calibration_mode  # noqa: E402
+from app_settings import BOARD_DIVIDER_RATIO  # noqa: E402  (from include/hardware_config.h)
 from eeg_link import FakeEeg  # noqa: E402
 
 TEMP = Path(tempfile.mkdtemp(prefix="calibration_test_"))
@@ -146,7 +147,8 @@ raw = list(csv.DictReader(open(folder / rows[0]["raw_file"], encoding="utf-8")))
 check(len(raw) == 4 * 250 and sum(r["analyzed"] == "1" for r in raw) == 3 * 250 and raw[-1]["fit_mV"],
       f"raw file {rows[0]['raw_file']}: {len(raw)} samples, the first 1 s not analysed, fit included")
 meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
-check(meta["eeg_source"] == "simulated" and abs(meta["divider_ratio"] - 2 / 3) < 1e-9 and "gains_saved.json" in files,
+check(meta["eeg_source"] == "simulated" and abs(meta["divider_ratio"] - BOARD_DIVIDER_RATIO) < 1e-9
+      and "gains_saved.json" in files,
       "meta.json (source, divider) and gains_saved.json are there")
 print("\nALL PASSED" if ok else "\nSOME TESTS FAILED")
 sys.exit(0 if ok else 1)

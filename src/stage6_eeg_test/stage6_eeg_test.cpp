@@ -83,7 +83,8 @@
 //                                                the ADC runs at 2000/s, then an 80 Hz
 //                                                low-pass, then every 8th value is kept
 //                                                (removes aliasing of mains harmonics)
-//   DIVIDER_R_TOP_OHMS = 10k, DIVIDER_R_BOTTOM_OHMS = 20k -> DIVIDER_RATIO = 0.667
+//   DIVIDER_R_TOP_OHMS = 0 -> DIVIDER_RATIO = 1  no divider: the 3.3 V amp boards go straight to the pins
+//   AFE_BIAS_MV = 1650                           the amp output's resting level (half of 3.3 V)
 //   AMP_GAIN = 1990                              put your MEASURED gain there
 //   TOTAL_GAIN = AMP_GAIN x DIVIDER_RATIO        uV at the electrodes = mV x 1000 / TOTAL_GAIN
 // The 'h' status shows "late" readings if the board can't keep up with OVERSAMPLE_FACTOR.
@@ -94,7 +95,7 @@
 const bool PLOT_FOR_TELEPLOT = true;
 
 // Plot mode subtracts each channel's "DC average" (its slow, steady level of
-// about 1670 mV) so only the EEG wiggles are left. The average follows
+// about 1650 mV) so only the EEG wiggles are left. The average follows
 // roughly the last DC_AVERAGE_SECONDS of signal.
 const float DC_AVERAGE_SECONDS = 2.0;
 
@@ -157,8 +158,8 @@ const int NOISE_TEST_SECONDS = 10;
 
 // ---------------------------- Fake signal (g, s) -----------------------------
 // What the fake signal looks like AT THE ADC PIN, in mV. With TOTAL_GAIN =
-// 1327, a 30 mV sine at the ADC is a 22.6 uV sine at the electrodes, about
-// the size of a strong alpha rhythm.
+// 1990, a 30 mV sine at the ADC is a 15.1 uV sine at the electrodes, about
+// the size of a strong alpha rhythm. (The microvolt numbers follow TOTAL_GAIN.)
 const float FAKE_DC_MV            = 1670.0;  // the steady level, like the real boards
 const float FAKE_CH1_AMPLITUDE_MV = 30.0;    // sine size on channel 1
 const float FAKE_CH2_AMPLITUDE_MV = 15.0;    // half the size on channel 2, so you can tell them apart
@@ -176,6 +177,8 @@ const float FAKE_FREQ_2_HZ        = 20.0;    // ...and 's' switches it to this o
 // With no switch wired, the pin stays HIGH, so the program simply runs.
 // D3 = GPIO 4. Only GPIO 0 - 21 can wake the ESP32-S3, so D6/D7 can't be used.
 // (SLEEP_SWITCH_PIN = D3 is in include/hardware_config.h, with the other pins.)
+// On Ty's central board the switch's pull-up is fed by the AMP switch (wiring
+// drawing), so "amp switch OFF" = pin LOW = deep sleep, and "amp switch ON" = run.
 const bool USE_SLEEP_SWITCH = true;
 const unsigned long SLEEP_SWITCH_DEBOUNCE_MS = 200;  // must stay closed this long (ignores switch bounce)
 
@@ -255,7 +258,7 @@ bool dcAverageStarted = false;
 
 // The band-pass filter, one per channel. Its input is the signal minus a fixed
 // offset (the first reading after the filter starts), so the filter doesn't
-// begin with a big 1670 mV jump. The filter's high-pass removes the rest.
+// begin with a big ~1650 mV jump. The filter's high-pass removes the rest.
 BandpassFilter bandpass[CHANNEL_COUNT];
 NotchFilter notch[CHANNEL_COUNT];
 float filterOffsetMv[CHANNEL_COUNT];
@@ -329,9 +332,14 @@ const char *levelHint(float mV) {
     return "about 0 V: amp output not connected, amp not powered, or saturated low";
   }
   if (mV >= ADC_HIGH_RAIL_MV) {
-    return "TOP of the ADC range: saturated high, or the divider is missing";
+    return "TOP of the ADC range: amp output saturated high (amp switch on? inputs connected?)";
   }
-  return "inside the ADC range (with the amp boards connected, expect about 1670 mV)";
+  // With the amp boards on, a pin rests at the amp's resting level (AFE_BIAS_MV,
+  // half of the 3.3 V supply) times the divider ratio (1 = no divider): ~1650 mV.
+  static char hint[100];
+  snprintf(hint, sizeof(hint), "inside the ADC range (with the amp boards on, expect about %.0f mV)",
+           AFE_BIAS_MV * DIVIDER_RATIO);
+  return hint;
 }
 
 // =============================================================================
@@ -466,6 +474,7 @@ void goToDeepSleep() {
   Serial.println("[SLEEP] Sleep switch is ON: going into deep sleep. The program stops; a battery still");
   Serial.println("[SLEEP] charges from USB-C. Open the switch to start again. (The USB serial port");
   Serial.println("[SLEEP] disappears while the board sleeps, so open the switch before uploading.)");
+  Serial.println("[SLEEP] On the central board: turning the AMP switch on also wakes the board.");
   Serial.flush();  // wait until the message has been sent
   delay(100);
   if (sampleTimer != NULL) {
@@ -609,8 +618,13 @@ void printHelp() {
   } else {
     Serial.printf(" Sampling      : %d samples/s per channel (no oversampling)\n", SAMPLE_RATE_HZ);
   }
-  Serial.printf(" Gain          : total %.1f = amp %.0f x divider %.3f (%.0fk top / %.0fk bottom)\n", TOTAL_GAIN,
-                AMP_GAIN, DIVIDER_RATIO, DIVIDER_R_TOP_OHMS / 1000, DIVIDER_R_BOTTOM_OHMS / 1000);
+  if (DIVIDER_R_TOP_OHMS > 0) {
+    Serial.printf(" Gain          : total %.1f = amp %.0f x divider %.3f (%.0fk top / %.0fk bottom)\n", TOTAL_GAIN,
+                  AMP_GAIN, DIVIDER_RATIO, DIVIDER_R_TOP_OHMS / 1000, DIVIDER_R_BOTTOM_OHMS / 1000);
+  } else {
+    Serial.printf(" Gain          : total %.1f = amp %.0f (no divider: the amp outputs go straight to the pins)\n",
+                  TOTAL_GAIN, AMP_GAIN);
+  }
   Serial.printf(" Signal source : %s\n", sourceDescription().c_str());
   if (dcAverageStarted) {
     Serial.printf(" Levels now    : CH1 %.0f mV, CH2 %.0f mV at the ADC pins\n", dcAverageMv[0], dcAverageMv[1]);
@@ -860,7 +874,7 @@ void analyzeChannel(int ch, Spectrum &result) {
   result.dcMv = sum / WINDOW_SAMPLES;
 
   // ---- Step 2: get the samples ready for the FFT ----
-  //  a) Subtract the average (DC level). Otherwise the big 1670 mV level
+  //  a) Subtract the average (DC level). Otherwise the big ~1650 mV level
   //     would leak into the lowest frequencies and swamp the delta band.
   //  b) Convert mV at the ADC into uV at the electrodes.
   //  c) Multiply by a "Hann window": a smooth bump that fades the start and end

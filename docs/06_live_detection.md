@@ -18,7 +18,7 @@ same steps as the Python analysis, so the board and Python agree to about
                                                        │ sendTrigger  │ stress log
                                                        ▼  (p, EEG)    ▼  entries (queue)
  ┌───────────────────────────┐   trigger queue  ┌──────────────────────────────┐
- │ buttonTask (BOOT) +       │ ───────────────► │ cameraTask (core 0)          │
+ │ buttonTask (BOOT, Trigger)│ ───────────────► │ cameraTask (core 0)          │
  │ loop(): Serial commands   │                  │ the ONLY task that writes to │
  │ (core 1)                  │                  │ the SD card:                 │
  └───────────────────────────┘                  │ photo every 2 s → ring buffer│
@@ -58,7 +58,7 @@ same steps as the Python analysis, so the board and Python agree to about
 4. **Trigger:** p ≥ 0.5 (`DECISION_THRESHOLD`) for **3 predictions in a row**
    (`TRIGGER_AFTER_PREDICTIONS`) → `sendTrigger(p, TRIGGER_FROM_EEG)` →
    `-> TRIGGER sent to the camera`. The count starts again from 0.
-5. **The camera** treats it like a BOOT press: 2 photos from before + 2 after,
+5. **The camera** treats it like a button press: 2 photos from before + 2 after,
    and an `events.csv` line with `source = eeg` and the probability. The
    **10 s cooldown** still applies: triggers during it are printed and
    ignored.

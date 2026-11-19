@@ -73,8 +73,9 @@ from app_settings import (  # noqa: E402
     CLIP_LOW_MV, CLIP_HIGH_MV,
     CALIBRATION_SECONDS, CALIBRATION_SETTLE_S, CALIBRATION_MIN_CYCLES, CALIBRATION_DEFAULT_HZ,
     CALIBRATION_REFERENCE_HZ, CALIBRATION_SWEEP_HZ, CALIBRATION_R_TOP_OHMS, CALIBRATION_R_BOTTOM_OHMS,
-    CALIBRATION_AFE_BIAS_MV, CALIBRATION_FREQUENCY_TOLERANCE, CALIBRATION_RATE_TOLERANCE,
+    CALIBRATION_FREQUENCY_TOLERANCE, CALIBRATION_RATE_TOLERANCE,
     CALIBRATION_FOLDER, CALIBRATION_FILE, calibrated_amp_gains, resolve_channel_amp_gains,
+    AFE_BIAS_MV, BOARD_AMP_GAIN, BOARD_DIVIDER_RATIO,
 )
 
 # ---- Colors and fonts ----
@@ -396,13 +397,13 @@ class StressTaskApp:
         (calibration.json), the gain the board reports (AMP_GAIN)."""
         gains = [gain for gain, _ in self.channel_gain_sources()]
         info = self.link.info if self.link else {}
-        divider = float(info.get("divider_ratio") or 2.0 / 3.0)
+        divider = float(info.get("divider_ratio") or BOARD_DIVIDER_RATIO)
         return gains, divider
 
     def channel_gain_sources(self) -> tuple:
         """((gain CH1, where it came from), (gain CH2, where it came from))"""
         info = self.link.info if self.link else {}
-        board_gain = float(info.get("amp_gain") or 1990.0)
+        board_gain = float(info.get("amp_gain") or BOARD_AMP_GAIN)
         return resolve_channel_amp_gains(CHANNEL_AMP_GAINS, calibrated_amp_gains(CALIBRATION_FILE), board_gain)
 
     def _begin_capture_mode(self):
@@ -446,14 +447,14 @@ class StressTaskApp:
             "seconds": CALIBRATION_SECONDS, "settle_s": CALIBRATION_SETTLE_S, "min_cycles": CALIBRATION_MIN_CYCLES,
             "default_hz": CALIBRATION_DEFAULT_HZ, "reference_hz": CALIBRATION_REFERENCE_HZ,
             "sweep_hz": CALIBRATION_SWEEP_HZ, "r_top_ohms": CALIBRATION_R_TOP_OHMS,
-            "r_bottom_ohms": CALIBRATION_R_BOTTOM_OHMS, "bias_mv": CALIBRATION_AFE_BIAS_MV,
+            "r_bottom_ohms": CALIBRATION_R_BOTTOM_OHMS, "bias_mv": AFE_BIAS_MV,
             "frequency_tolerance": CALIBRATION_FREQUENCY_TOLERANCE, "rate_tolerance": CALIBRATION_RATE_TOLERANCE,
             "clip_low_mv": CLIP_LOW_MV, "clip_high_mv": CLIP_HIGH_MV,
             "folder": CALIBRATION_FOLDER, "calibration_file": CALIBRATION_FILE,
         }
         self.link.start_stream()  # data for the plot and the measurements, but no session recording
-        self.calibration_mode = CalibrationMode(self, self.link, float(info.get("divider_ratio") or 2.0 / 3.0),
-                                                float(info.get("amp_gain") or 1990.0), settings)
+        self.calibration_mode = CalibrationMode(self, self.link, float(info.get("divider_ratio") or BOARD_DIVIDER_RATIO),
+                                                float(info.get("amp_gain") or BOARD_AMP_GAIN), settings)
 
     def leave_calibration_mode(self):
         """Back to the start screen (called by Calibration mode's Back button)."""

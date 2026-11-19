@@ -14,15 +14,15 @@ Find the program or part, then the symptom.
 | Build: `ArduinoJson.h` / `arduinoFFT.h: No such file or directory` | PlatformIO couldn't download the library: connect to the internet and build again. |
 | The wrong program is on the board | Check the environment box in the bottom bar before clicking Upload ("Default" = live_stress). |
 | The Serial Monitor shows nothing after the upload | The start-up text was printed before the monitor opened: see the "Missed the start-up messages?" note in [03](03_firmware.md#picking-a-program). |
-| env:eeg_test: no serial port at all | The sleep switch is closed (deep sleep): open it. |
+| env:eeg_test: no serial port at all (the board's LEDs are on, nothing in Device Manager → Ports) | The board is in deep sleep: D3 reads LOW. On the central board that happens when the **amp switch is off** (D3's pull-up hangs on the amp rail): turn the amp switch on and the port appears within a second or two. Otherwise open the sleep switch. To upload a different program anyway: hold BOOT while plugging in (download mode). |
 
 ## Signal problems
 
 | What you see | Meaning | Fix |
 |---|---|---|
-| A channel reads about **0 mV** (`h` in eeg_test, or FLAT/AT 0 V) | the amp output doesn't reach the pin, or the amp has no power | check the wire from the amp through the divider to A0/A1, the GND wire, and the amp's power |
-| About **1670 mV but flat** | the amp is powered but no signal gets through | inputs shorted, a gain stage not working, electrode off |
-| Stuck at **~3100 mV or 0 mV**, or clipped tops | the amp output hits a rail | wait 10–30 s after connecting electrodes; check for a loose electrode, big movement, or a wrong reference voltage (middle should be 2.5 V = ~1.67 V at the pin) |
+| A channel reads about **0 mV** (`h` in eeg_test, or FLAT/AT 0 V) | the amp output doesn't reach the pin, or the amp has no power | check the amp switch, the wire from the amp output to A0/A1, the GND wire, and the amp's power |
+| About **1650 mV but flat** | the amp is powered but no signal gets through | inputs shorted, a gain stage not working, electrode off |
+| Stuck at **~3100 mV or 0 mV**, or clipped tops | the amp output hits a rail | wait 10–30 s after connecting electrodes; check for a loose electrode, big movement, or a wrong reference voltage (the resting level should be 1.65 V, half the 3.3 V supply) |
 | A thick fuzzy band / `STRONG 60 Hz` | mains hum | re-gel/clean the skin, connect the reference electrode, connect the GND wire, **unplug the laptop charger**, twist the leads, move away from power cords |
 | A steady 10 Hz peak that doesn't change with eyes open/closed | folded mains hum (240 Hz → 10 Hz) | oversampling is on by default (`OVERSAMPLE_FACTOR` = 8); real alpha comes and goes with the eyes |
 | A test tone also appears at **60 Hz minus its frequency** | the analog front end mixing with hum (not sampling) | software can't remove it inside the band: less hum at the input (battery, short twisted leads, generator ground to circuit ground), realistic test-signal sizes |
@@ -61,7 +61,8 @@ Find the program or part, then the symptom.
 | Calibration: **CLIPPED**, no gain | the amp output hits the rails: lower the generator amplitude (try half) and measure again. Check the attenuator is really in place (without it the amp gets ~1000× too much) |
 | Calibration: "signal hardly above the noise" | raise the generator amplitude, check the attenuator's wiring and the generator's ground to the amp board's ground |
 | Calibration: "the signal looks like X Hz, not Y Hz" | the generator isn't at the typed frequency: read it off the scope and type it |
-| Calibration: gain far from expected (×1000 off) | Vpp typed in mV, or R_top/R_bottom swapped; the screen shows the input in µVpp: ~1000 µVpp for 1 Vpp |
+| Calibration: gain far from expected (×1000 off) | Vpp typed in mV, or R_top/R_bottom swapped; the screen shows the input in µVpp: ~200 µVpp for 0.2 Vpp |
+| Calibration: CLIPPED even at small inputs | the trimmer is turned up high (5000× and more): lower the generator to 0.05–0.1 Vpp. The output must stay under ~3 Vpp on the 3.3 V supply |
 | Calibration: the two channels' gains differ | normal: each board's pot sets its own gain. The app uses both; `hardware_config.h` takes their average (one gain) |
 | Calibration: red "The board sends its FAKE signal" | the **Fake EEG** box on the start screen was ticked: go back, untick it |
 | Calibration: "Measurement stopped: no data is arriving" | check the cable and that env:stream runs, then Measure again |
@@ -101,6 +102,8 @@ Find the program or part, then the symptom.
 | The Serial Monitor goes quiet after a mode switch | the board restarted: reopen the monitor, type `s` (RECORDING) or `i` (BROWSER) |
 | Starts in RECORDING though BROWSER was chosen | expected after power-up/RESET/upload (`POWER_UP_ALWAYS_RECORDS`); `w` to switch |
 | BOOT doesn't trigger | type `b` while holding BOOT: `0 = LOW` means it works; make sure you press **B**, not **R** |
+| Trigger button (central board) doesn't trigger | the **amp switch must be on** (the button's pull-up hangs on it). Type `b`: `Trigger button (D4) right now: 1 = HIGH` when released, `0 = LOW` while held. LOW all the time = amp switch off or a wiring fault |
+| A photo event when switching the amp switch off | expected: the Trigger button's pin goes LOW with the amp rail, which looks like a press. Switch the amp switch off only when you're done |
 | BROWSER mode always ends up on `EEGCam` | the `[WIFI]` lines say why the home WiFi failed (2.4 GHz only; `wifi_secrets.h` placeholders not replaced; campus WiFi with usernames doesn't work) |
 | `http://192.168.4.1` won't open | join the `EEGCam` WiFi (not your normal one), turn off mobile data for a moment |
 | `http://eegcam.local` won't open | use the IP address instead |

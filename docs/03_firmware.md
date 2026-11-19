@@ -59,7 +59,7 @@ second, an 80 Hz anti-aliasing filter runs, and every 8th value is kept, which
 gives **250 samples/s** per channel (see [09_decisions.md](09_decisions.md#oversampling-x8-with-an-80-hz-low-pass)).
 
 At start-up it prints the first reading of each pin (with amp boards
-connected, expect about 1670 mV), then the menu. **It prints nothing more until
+connected and the amp switch on, expect about 1650 mV), then the menu. **It prints nothing more until
 you type a command** (a reminder every 15 s).
 
 | Type | What it does |
@@ -74,18 +74,19 @@ you type a command** (a reminder every 15 s).
 | `b 0.5 40 4 60` + Enter | **FILTER** for plot mode: band-pass low Hz, high Hz, order (0 = off), optional notch Hz |
 
 **Quick self-test without amp boards:** `g`, then `f`. After 2 s: alpha is
-about 256 µV² on CH1 and 64 µV² on CH2, more than 90% relative, peak 10.0 Hz.
+about 114 µV² on CH1 and 28 µV² on CH2, more than 90% relative, peak 10.0 Hz
+(the fake sine is defined in mV at the pin, so its µV follow `TOTAL_GAIN`).
 `s` moves it to beta (peak 20.0 Hz). `n` gives about 21.8 mV / 11.7 mV RMS.
 `g` again goes back to the real pins.
 
 **Noise test (`n`):** hold the input at a fixed voltage, either
-- **ADC only:** amp disconnected, divider input on a steady voltage (an AA
-  battery: + to the divider, − to GND), or
+- **ADC only:** amp disconnected, the pin on a steady voltage below 3.1 V (an
+  AA battery: + to A0/A1, − to GND), or
 - **whole chain:** amp connected with its **inputs shorted together**.
 
 The **RMS noise at the electrodes** is the smallest EEG the system can see.
 Scalp EEG is tens of µV, so you want the noise well below that. Readings are
-whole mV, so the smallest step is 0.75 µV at the electrodes.
+whole mV, so the smallest step is 0.50 µV at the electrodes (1000 / `TOTAL_GAIN`).
 
 **Plot with Teleplot** (VS Code extension `alexnesnes.teleplot`): close the
 Serial Monitor, open Teleplot from the status bar, pick the COM port, 115200,
@@ -142,7 +143,7 @@ While streaming, one line per sample, 250 per second:
 1234,1672.41,1658.03          sample_index, ch1 mV, ch2 mV
 ```
 
-- Values are **mV at the ADC pin, DC level not removed** (about 1670 mV).
+- Values are **mV at the ADC pin, DC level not removed** (about 1650 mV).
 - `sample_index` comes from the hardware timer, so it goes up by exactly 1
   every 4 ms. **A lost sample is a missing number**, which the laptop sees.
 - Every other line starts with `#` (messages, `# WARNING: ...`), except the
@@ -173,13 +174,13 @@ line per second:
 
 | Command | What it does |
 |---|---|
-| `t` | trigger a camera event (like the BOOT button) |
+| `t` | trigger a camera event (like the BOOT or Trigger button) |
 | `s` | status, including the EEG: phase, baseline, last probability, triggers, lost samples |
 | `selftest` | runs the board's stress math on the test section from Python; **PASS/FAIL** with the largest differences |
 | `rebaseline` | records a new 60 s baseline |
 | `fake` (`fake on`, `fake off`) | fake EEG instead of the pins (starts a new baseline) |
 | `fake_stress on` / `off` | fake EEG "stressed" (less alpha, more beta) / relaxed |
-| `w`, `a`, `b`, `help` | BROWSER mode, BROWSER mode on the board's own WiFi, BOOT button state, all commands |
+| `w`, `a`, `b`, `help` | BROWSER mode, BROWSER mode on the board's own WiFi, BOOT and Trigger button state, all commands |
 
 BROWSER mode is the same as env:camera's (below), with no EEG.
 
@@ -204,8 +205,8 @@ Two modes, one at a time, so the SD card is never used by two tasks at once:
 | **BROWSER** | a web page to browse/download/delete SD files and tune the camera; nothing is recorded | ON |
 
 **RECORDING commands** (single letters): `t` trigger · `s` status · `w` switch to
-BROWSER · `a` BROWSER on the board's own WiFi · `b` BOOT button state. Pressing
-**BOOT** also triggers. A fresh power-up, RESET or upload **always starts in
+BROWSER · `a` BROWSER on the board's own WiFi · `b` BOOT and Trigger button state.
+Pressing **BOOT** or the central board's **Trigger** button (D4) also triggers. A fresh power-up, RESET or upload **always starts in
 RECORDING** (`POWER_UP_ALWAYS_RECORDS`), so WiFi can't come on by surprise next
 to the electrodes.
 
@@ -229,7 +230,7 @@ printed IP / `http://eegcam.local` on home WiFi). Pages:
   (writes `/camera_settings.json`), **Return to recording mode**
 
 BROWSER commands: `i` address again · `r` back to RECORDING · `a` switch to the
-board's own network now · `b` BOOT state.
+board's own network now · `b` BOOT and Trigger state.
 
 **Camera settings (defaults):** VGA 640×480, JPEG quality 12 (lower = better),
 brightness +1, contrast 0, saturation 0, auto exposure on (AE level +1), auto
@@ -246,6 +247,14 @@ in gets a new session folder.
 printed (`[BUTTON] B pressed (count 3) ...`). Type `b` while holding BOOT to see
 `digitalRead(0) = 0 = LOW = pressed`. Don't hold BOOT while plugging in or
 pressing RESET (that enters download mode).
+
+**The Trigger button** (D4, on the central board) is watched the same way and
+does the same thing (`[BUTTON] Trigger pressed (count 1) -> sending trigger to
+the queue`; `source = button` in `events.csv`). At start-up the board prints
+what D4 reads: `LOW` means the button is held or the **amp switch is off**
+(the button's pull-up hangs on the amp rail), and then it can't work.
+Switching the amp switch off while the program runs can count as one press.
+With the XIAO off the central board, D4 just reads HIGH (no false presses).
 
 Settings: the top of `recording_mode.cpp` (photo interval, cooldown, ring size),
 `stage5_main.cpp` (power-up mode, debounce), `src/camera_common/camera.cpp`

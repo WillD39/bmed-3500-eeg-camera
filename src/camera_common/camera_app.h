@@ -55,7 +55,7 @@ void loopBrowserMode();
 
 // Who sent a trigger (only used to make the Serial messages clearer)
 enum TriggerSource : uint8_t {
-  TRIGGER_FROM_BUTTON,
+  TRIGGER_FROM_BUTTON,  // the BOOT button or the central board's Trigger button (D4)
   TRIGGER_FROM_SERIAL,
   TRIGGER_FROM_EEG,  // the live stress detector (Stage 8's eeg_stress.cpp; Stage 5 never sends it)
 };
@@ -148,6 +148,7 @@ framesize_t frameSizeFromName(String name, framesize_t fallback);
 // ============================ BOOT BUTTON ====================================
 // A small background task (in stage5_main.cpp / stage8_main.cpp) watches the
 // BOOT button all the time, in every mode, and prints every press and release.
+// It watches the central board's Trigger button (D4) the same way.
 // What a press DOES depends on the "button role":
 enum ButtonRole : uint8_t {
   BUTTON_NO_ACTION,      // the press is only printed

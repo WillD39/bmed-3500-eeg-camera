@@ -73,8 +73,11 @@ rms = lambda v: math.sqrt(sum((x - sum(v) / len(v)) ** 2 for x in v) / len(v))
 check(a_s / a_r < 0.65, f"fake stress: alpha band power x{a_s / a_r:.2f} (down)")
 check(b_s / b_r > 1.5, f"fake stress: beta band power x{b_s / b_r:.2f} (up)")
 check((b_s / a_s) / (b_r / a_r) > 2.5, f"fake stress: beta/alpha ratio x{(b_s / a_s) / (b_r / a_r):.1f}")
-check(14 < rms(relaxed) < 22, f"fake relaxed signal RMS {rms(relaxed):.1f} mV at the ADC (expect ~17.5), "
-                              f"level {sum(relaxed) / len(relaxed):.0f} mV")
+# In µV at the electrodes (the mV at the ADC follow the board's TOTAL_GAIN from hardware_config.h):
+# background 10, alpha 8, beta 3, amp noise 0.5 µV RMS + a little hum -> about 13.2 µV RMS
+relaxed_uv = rms(relaxed) * 1000.0 / eeg_link.FakeEeg.TOTAL_GAIN
+check(10.5 < relaxed_uv < 16.5, f"fake relaxed signal RMS {relaxed_uv:.1f} µV at the electrodes (expect ~13.2) = "
+                                f"{rms(relaxed):.1f} mV at the ADC, level {sum(relaxed) / len(relaxed):.0f} mV")
 q = eeg_link.check_quality(relaxed[-500:], 250)
 check(q["flags"] == ["OK"], f"quality check on fake EEG: {q['flags']}, rms {q['rms']:.1f}, hum {q['hum']:.2f} mV")
 hum = [1650 + 40 * math.sin(2 * math.pi * 60 * i / 250) + random.gauss(0, 2) for i in range(500)]

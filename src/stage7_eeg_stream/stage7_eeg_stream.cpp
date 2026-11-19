@@ -64,8 +64,8 @@
 //   OVERSAMPLE_FACTOR = 8       the ADC runs 8x faster: 2000 readings/s per channel
 //   ANTI_ALIAS_CUTOFF_HZ = 80   low-pass before keeping every 8th value (order ANTI_ALIAS_ORDER = 8)
 //   ADC_READS_PER_SAMPLE = 1
-//   DIVIDER_R_TOP_OHMS = 10k (amp output -> ADC pin), DIVIDER_R_BOTTOM_OHMS = 20k (ADC pin -> GND)
-//   DIVIDER_RATIO = 0.667, AMP_GAIN = 1990 (gain of one amp board: "Inst Amp Gain" pot!)
+//   DIVIDER_R_TOP_OHMS = 0      no divider: the 3.3 V amp boards go straight to the pins
+//   DIVIDER_RATIO = 1, AMP_GAIN = 1990 (gain of one amp board: "Inst Amp Gain" trimmer!)
 //   TOTAL_GAIN = AMP_GAIN x DIVIDER_RATIO   electrodes -> ADC pin
 //   ADC_MAX_MV = 3100           top of the ADC range (ADC_11db on the ESP32-S3)
 

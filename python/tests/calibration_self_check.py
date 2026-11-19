@@ -5,7 +5,8 @@ Run it from the project folder (or let python/run_all_checks.py run it):
     python python/tests/calibration_self_check.py
 
   1. The attenuator and the sine fit on a known signal: a 300 mV-peak sine
-     on a 2.5 V level must give exactly 600 mVpp, DC 2500 mV, and its noise.
+     on the amp's resting level (AFE_BIAS_MV, 1650 mV) must give exactly
+     600 mVpp, that DC level, and its noise.
   2. The full suggested sweep (0.2 - 80 Hz, both channels) on the SIMULATED
      amp boards, fed straight from the simulator (fast): every gain within
      0.5% of the simulator's true gain, and the -3 dB cutoffs close to the
@@ -30,12 +31,13 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "stress_task"))  # the app's files
 import calibration_math as cm  # noqa: E402
-from app_settings import calibrated_amp_gains, resolve_channel_amp_gains  # noqa: E402
+from app_settings import AFE_BIAS_MV, calibrated_amp_gains, resolve_channel_amp_gains  # noqa: E402
 from eeg_link import EegLink, FakeEeg  # noqa: E402
 
 results = []
 FS = 250
-DIVIDER = 2.0 / 3.0
+DIVIDER = FakeEeg.CAL_DIVIDER  # the board's divider ratio (hardware_config.h; 1.0 = no divider)
+BIAS = AFE_BIAS_MV             # the amp output's resting level (hardware_config.h; 1650 mV)
 
 
 def check(ok: bool, text: str):
@@ -70,11 +72,11 @@ def main():
           "low frequencies record longer: 0.2 Hz -> 27 s, 10 Hz -> 10 s")
     rng = np.random.default_rng(3)
     t = np.arange(2000) / FS
-    afe = 2500 + 300 * np.sin(2 * np.pi * 7 * t + 1.1) + rng.normal(0, 2.0, len(t))
+    afe = BIAS + 300 * np.sin(2 * np.pi * 7 * t + 1.1) + rng.normal(0, 2.0, len(t))
     rows = [(i, i / FS, afe[i] * DIVIDER, 1666.0) for i in range(len(t))]
-    r = cm.analyze_measurement(rows, 0, 7.0, 600.0, DIVIDER, FS, 0.0, 100, 3000, 2500)
+    r = cm.analyze_measurement(rows, 0, 7.0, 600.0, DIVIDER, FS, 0.0, 100, 3000, BIAS)
     check(abs(r["output_mvpp"] - 600.0) < 1.0, f"sine fit: output {r['output_mvpp']:.2f} mVpp (true 600)")
-    check(abs(r["dc_mv"] - 2500.0) < 0.5 and abs(r["dc_offset_mv"]) < 0.5, f"DC {r['dc_mv']:.2f} mV (true 2500)")
+    check(abs(r["dc_mv"] - BIAS) < 0.5 and abs(r["dc_offset_mv"]) < 0.5, f"DC {r['dc_mv']:.2f} mV (true {BIAS:g})")
     check(abs(r["noise_mv_rms"] - 2.0) < 0.2, f"residual noise {r['noise_mv_rms']:.2f} mV RMS (true 2.0)")
     check(abs(r["gain"] - 1000.0) < 2.0 and abs(r["gain_db"] - 60.0) < 0.02,
           f"gain {r['gain']:.1f} = {r['gain_db']:.2f} dB (true 1000 = 60 dB)")
@@ -88,7 +90,7 @@ def main():
             vin = cm.input_uvpp(1.0, 100000, 100)
             fake.set_calibration(channel, f, vin)
             rows = simulated_rows(fake, cm.recording_seconds(10, 2, f, 5))
-            r = cm.analyze_measurement(rows, channel, f, vin, DIVIDER, FS, 2.0, 100, 3000, 2500)
+            r = cm.analyze_measurement(rows, channel, f, vin, DIVIDER, FS, 2.0, 100, 3000, BIAS)
             r["freq_hz"] = f
             measured.append(r)
             worst = max(worst, abs(r["gain"] / FakeEeg.cal_expected_gain(channel, f) - 1))
@@ -105,12 +107,12 @@ def main():
     # ---- 3. clipping, a wrong frequency, Save gains, which gain is used ----
     fake.set_calibration(0, 10, cm.input_uvpp(6.0, 100000, 100))
     r = cm.analyze_measurement(simulated_rows(fake, 10), 0, 10, cm.input_uvpp(6.0, 100000, 100), DIVIDER, FS,
-                               2.0, 100, 3000, 2500)
+                               2.0, 100, 3000, BIAS)
     check(r["clipped"] and r["gain"] is None and "CLIPPED" in r["warnings"][0],
           f"6 Vpp clips the ADC ({r['clipped_samples']} samples): no gain, warning shown")
     fake.set_calibration(0, 10.2, cm.input_uvpp(1.0, 100000, 100))
     r = cm.analyze_measurement(simulated_rows(fake, 10), 0, 10.0, cm.input_uvpp(1.0, 100000, 100), DIVIDER, FS,
-                               2.0, 100, 3000, 2500)
+                               2.0, 100, 3000, BIAS)
     check(any("10.2 Hz" in w for w in r["warnings"]), f"10.2 Hz signal typed as 10 Hz is flagged: {r['warnings'][0]}")
     rows_for_save = [{"channel": 0, "freq_hz": 10.0, "gain": 1000.0}, {"channel": 0, "freq_hz": 10.0, "gain": 1010.0},
                      {"channel": 0, "freq_hz": 10.0, "gain": 990.0}, {"channel": 0, "freq_hz": 10.0, "gain": None},
@@ -149,7 +151,7 @@ def main():
     check(result is not None and result["lost"] == 0, "captured 5 s from the simulated board, nothing lost")
     if result is not None:
         r = cm.analyze_measurement(result["rows"], 1, 10.0, vin, float(link.info["divider_ratio"]), FS, 1.0,
-                                   100, 3000, 2500)
+                                   100, 3000, BIAS)
         expected = FakeEeg.cal_expected_gain(1, 10.0)
         check(abs(r["gain"] / expected - 1) < 0.01 and abs(r["measured_rate_hz"] - FS) < 0.05 * FS,
               f"CH2 at 10 Hz through the link: gain {r['gain']:.1f} (true {expected:.1f}), "
