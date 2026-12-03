@@ -15,7 +15,8 @@ The checks (each is a normal script you can also run by itself):
   capture_self_check        Capture mode's numbers on known signals + the simulated board
   calibration_self_check    Calibration mode's sine fit, the full simulated sweep (gains, cutoffs),
                             clipping, Save gains, which gain the app uses
-  test_link_backend         arithmetic, fake EEG, recording, lost samples, board restart, stall
+  test_link_backend         arithmetic, fake EEG, recording, lost samples, board restart, stall,
+                            automatic reconnect
   test_session_flow         a whole study session with a robot participant (hidden window)
   test_session_flow --abort the same, stopped halfway with Esc
   test_capture_mode         Capture mode: 5 captures, table, Compare, a 3-capture run, a stopped

@@ -56,6 +56,7 @@ BAUD_RATE = 115200          # (the XIAO's USB port ignores it, but pyserial need
 #                          the signal-quality checks (mV at the ADC pin), see check_quality()
 from app_settings import (  # noqa: E402
     STALL_SECONDS, FLUSH_EVERY_SECONDS, RECENT_SECONDS,
+    AUTO_RECONNECT, RECONNECT_AFTER_S, RECONNECT_EVERY_S, RESET_BOARD_ON_RECONNECT,
     QUALITY_SECONDS, CLIP_LOW_MV, CLIP_HIGH_MV, FLAT_RMS_MV, LARGE_RMS_MV, LARGE_PEAK_TO_PEAK_MV,
     HUM_SHARE, HUM_MIN_MV, LINE_FREQ_HZ,
     # The simulated board is built like the real one: these come from include/hardware_config.h
@@ -392,6 +393,7 @@ class EegLink:
         self.samples_written = 0            # data lines written to eeg.csv
         self.dropped_total = 0              # samples missing (gaps in sample_index)
         self.restarts = 0                   # times the board's sample_index started over
+        self.reconnects = 0                 # times the app reopened the port by itself
         self.latest_index: int | None = None  # newest sample_index written to eeg.csv
         self.last_data_time = 0.0           # time.perf_counter() of the newest data line
         self.recent: deque = deque(maxlen=int(RECENT_SECONDS * 250))  # (ch1, ch2) for the plot
@@ -413,6 +415,10 @@ class EegLink:
         self._last_rx_time = 0.0
         self._offset = 0                    # added to the board's index after a board restart
         self._stall_reported = False
+        self._last_start_sent = 0.0         # when "start" was last sent because of a stall
+        self._reconnect_tries = 0           # reconnect tries since the data stopped
+        self._next_reconnect = 0.0          # time.perf_counter() of the next try
+        self._fake_stress = False           # fake EEG only: is "fake_stress" on (resent after a reset)
         self._streaming = False             # streaming WITHOUT recording (Capture mode)
         self._capture: dict | None = None   # the capture being collected (Capture mode)
         self._capture_lock = threading.Lock()
@@ -422,14 +428,14 @@ class EegLink:
         """Opens the port, checks it is Stage 7, and sets the fake signal on/off.
         Raises ConnectionError with a plain-English message if anything fails."""
         if self.simulated:
-            self._conn = SimulatedBoard()
+            self._conn = self._open_port()
         else:
             try:
                 import serial
             except ImportError:
                 raise ConnectionError("pyserial is not installed. Run:  pip install -r python/requirements.txt")
             try:
-                self._conn = serial.Serial(self.port, BAUD_RATE, timeout=0.2, write_timeout=1.0)
+                self._conn = self._open_port()
             except serial.SerialException as exc:
                 raise ConnectionError(
                     f"Could not open {self.port}. Is the PlatformIO Serial Monitor, Teleplot or the "
@@ -458,9 +464,22 @@ class EegLink:
             raise ConnectionError(f"The board runs '{firmware}', not '{EXPECTED_FIRMWARE}'. Upload Stage 7.")
         self.sample_rate_hz = float(self.info.get("sample_rate_hz", 250))
         self.recent = deque(maxlen=int(RECENT_SECONDS * self.sample_rate_hz))
+        self._send_setup()
+
+    def _open_port(self):
+        """A new connection to the board: the serial port (or a new simulated board).
+        Used by connect() and by the reconnect."""
+        if self.simulated:
+            return SimulatedBoard()
+        import serial
+        return serial.Serial(self.port, BAUD_RATE, timeout=0.2, write_timeout=1.0)
+
+    def _send_setup(self):
+        """Fake signal on/off as chosen on the start screen. Sent after connecting, and
+        again after a reconnect (a reset board forgets it)."""
         if not self.simulated:
             self.send("fake on" if self.use_fake else "fake off")
-        self.send("fake_stress off")
+        self.send("fake_stress on" if self._fake_stress else "fake_stress off")
 
     def start_recording(self, session_dir: Path, t0: float):
         """Opens eeg.csv and events.csv in session_dir and starts the stream.
@@ -475,6 +494,8 @@ class EegLink:
         self._last_device_index = None
         self._waiting_for_first_sample = True
         self.last_data_time = time.perf_counter()  # give the stream STALL_SECONDS to begin
+        self._stall_reported = False
+        self._reconnect_tries = 0
         self._recording = True
         self.send("start")  # the board starts again at sample_index 0
 
@@ -483,6 +504,8 @@ class EegLink:
         """Starts the stream WITHOUT recording a session (Capture mode): the
         samples only go to the live plot and to captures."""
         self.last_data_time = time.perf_counter()
+        self._stall_reported = False
+        self._reconnect_tries = 0
         self._streaming = True
         self.send("start")
 
@@ -561,6 +584,7 @@ class EegLink:
     def set_fake_stress(self, on: bool):
         """Fake EEG only: switch the 'stressed' fake signal on or off (and log it)."""
         if self.use_fake:
+            self._fake_stress = on
             self.send("fake_stress on" if on else "fake_stress off")
             self.mark_event("fake_stress_on" if on else "fake_stress_off")
 
@@ -607,16 +631,45 @@ class EegLink:
     def is_stalled(self) -> bool:
         return (self._recording or self._streaming) and time.perf_counter() - self.last_data_time > STALL_SECONDS
 
+    def problem(self) -> str:
+        """What is wrong with the EEG stream right now, in a few words ("" = nothing).
+        The app's status lines show it in red after "EEG PROBLEM: "."""
+        stalled = self.is_stalled()
+        if not (self.error or stalled):
+            return ""
+        text = self.error or f"no data for {time.perf_counter() - self.last_data_time:.0f} s"
+        if AUTO_RECONNECT and (stalled or self._conn is None):  # (only when a reconnect is coming)
+            text += "  ·  reconnecting by itself"
+            if self._reconnect_tries:
+                text += f" (try {self._reconnect_tries})"
+        return text
+
     # ------------------------------------------------- the background thread
     def _reader_loop(self):
         partial = b""
         while not self._stop.is_set():
+            conn = self._conn
+            if conn is None:  # the port is closed between two reconnect tries
+                self._stop.wait(0.2)
+                self._check_for_stall()
+                continue
             try:
-                chunk = self._conn.readline()
+                chunk = conn.readline()
             except Exception as exc:
+                if self._stop.is_set():
+                    return  # the app closed the port on purpose
                 self.error = f"Lost the connection to the board: {exc}"
                 self.mark_event("connection_lost", str(exc))
-                return
+                if not AUTO_RECONNECT:
+                    return
+                # Close the broken port; _check_for_stall opens it again (right away,
+                # then every RECONNECT_EVERY_S), as soon as Windows has it back
+                self._close_port()
+                self._stall_reported = True
+                self._reconnect_tries = 0
+                self._next_reconnect = time.perf_counter()
+                partial = b""
+                continue
             if not chunk:
                 self._check_for_stall()
                 continue
@@ -658,6 +711,8 @@ class EegLink:
             self.last_data_time = now
             if self._stall_reported:
                 self._stall_reported = False
+                self._reconnect_tries = 0
+                self.error = ""  # data flows again: an old "could not send" no longer matters
             return
 
         # Right after "start", skip any old lines still on their way from before
@@ -697,6 +752,8 @@ class EegLink:
         self.last_data_time = now
         if self._stall_reported:
             self._stall_reported = False
+            self._reconnect_tries = 0
+            self.error = ""  # data flows again: an old "could not send" no longer matters
             self.mark_event("stream_resumed")
         if now - self._last_flush > FLUSH_EVERY_SECONDS:
             self._eeg_file.flush()
@@ -704,8 +761,96 @@ class EegLink:
 
     def _check_for_stall(self):
         """No data for a while during the recording (or Capture mode): note it once,
-        and ask the board to start again (it may have restarted, and then it waits for 'start')."""
-        if self.is_stalled() and not self._stall_reported:
+        and ask the board to start again (it may have restarted, and then it waits for 'start').
+        If that doesn't help, reconnect: reopen the port, then reset the board and reopen it.
+        Runs in the reader thread whenever no line arrived (about 5 times a second)."""
+        now = time.perf_counter()
+        stalled = self.is_stalled()
+        if stalled and not self._stall_reported:
             self._stall_reported = True
+            self._reconnect_tries = 0
+            self._next_reconnect = self.last_data_time + RECONNECT_AFTER_S
             self.mark_event("stream_stalled", f"no data for {STALL_SECONDS:.0f} s")
             self.send("start")
+            self._last_start_sent = now
+            return
+        if stalled and now - self._last_start_sent > STALL_SECONDS:
+            # Keep asking: a board that was just reset needs a moment before it listens
+            self.send("start")
+            self._last_start_sent = now
+        port_lost = self._conn is None
+        if not AUTO_RECONNECT or not (port_lost or (stalled and self._stall_reported)):
+            return
+        if now < self._next_reconnect:
+            return
+        self._reconnect_tries += 1
+        # The first try only reopens the port; the later ones also reset the board
+        # (if the port is open: a missing port can't be reset)
+        reset = RESET_BOARD_ON_RECONNECT and self._reconnect_tries >= 2 and not port_lost
+        self._reconnect(reset)
+        self._next_reconnect = time.perf_counter() + RECONNECT_EVERY_S
+
+    def _reconnect(self, reset: bool):
+        """Closes the port (after resetting the board if reset=True), opens it again
+        and asks the board to stream. Waits up to RECONNECT_EVERY_S for the port to come
+        back (after a reset or a sleeping laptop, Windows may need a few seconds)."""
+        try_number = self._reconnect_tries
+        if reset:
+            self._reset_board()
+        self._close_port()
+        deadline = time.perf_counter() + RECONNECT_EVERY_S
+        while True:
+            # (wait() returns True if the app is closing: then give up at once)
+            if self._stop.wait(1.0 if reset else 0.2):
+                return
+            try:
+                conn = self._open_port()
+                break
+            except Exception as exc:
+                if time.perf_counter() > deadline:
+                    self.mark_event("reconnect_failed", f"try {try_number}: {exc}")
+                    return
+        with self._write_lock:
+            if self._stop.is_set():  # the app closed while we were opening
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                return
+            self._conn = conn
+        self.reconnects += 1
+        self.error = ""
+        how = "reset the board and reopened" if reset else "reopened"
+        self.mark_event("reconnected", f"try {try_number}: {how} {self.port or 'the simulated board'}")
+        self._send_setup()
+        if self._recording or self._streaming:
+            self.send("start")
+            self._last_start_sent = time.perf_counter()
+
+    def _reset_board(self):
+        """Restarts the XIAO like its RESET button, through the USB cable: the ESP32-S3's
+        built-in USB serial holds the chip in reset while RTS is on and DTR is off
+        (the same trick esptool uses after an upload). DTR stays off, so the board
+        starts its program normally (not the upload mode). Stage 7 then waits for "start"."""
+        with self._write_lock:
+            conn = self._conn
+            if conn is None or self.simulated:
+                return  # (a simulated board is "reset" by opening a new one)
+            try:
+                conn.dtr = False
+                conn.rts = True   # reset on (Windows passes DTR on only when RTS is set)
+                time.sleep(0.2)
+                conn.rts = False  # reset off: the board starts again
+            except Exception:
+                pass  # the port is already gone: reopening is all we can do
+        self.mark_event("board_reset", "through the USB port (RTS)")
+
+    def _close_port(self):
+        """Closes the port and forgets it (send() does nothing until it is reopened)."""
+        with self._write_lock:
+            conn, self._conn = self._conn, None
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass

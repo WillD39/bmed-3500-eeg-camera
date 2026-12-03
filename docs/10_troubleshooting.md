@@ -50,7 +50,7 @@ Find the program or part, then the symptom.
 | App: `No module named 'tkinter'` | rerun the python.org installer → **Modify** → tick **tcl/tk and IDLE** |
 | App: "No answer from the board" | env:stream isn't uploaded (it says so if it sees Stage 6), wrong COM port, or the board sleeps. Upload env:stream, **Refresh** |
 | App: "The board runs '...', not 'stage7_eeg_stream'" | upload env:stream |
-| App: the status line turns red ("EEG PROBLEM") | no data: check the USB cable. Everything so far is saved; the app restarts the stream itself if the board restarted |
+| App: the status line turns red ("EEG PROBLEM ... reconnecting by itself") | let the session run: the app reopens the port and resets the board by itself (`reconnected` events), and the analysis leaves the missed time out. Still red after ~30 s: check the USB cable; then Esc, press the XIAO's RESET, restart the app |
 | App: `dropped_samples` events | close heavy programs, plug the XIAO straight into the laptop (no hub), no power saving |
 | Capture mode button greyed out | choose an EEG source and tick **Laptop is unplugged** |
 | Calibration button greyed out | choose an EEG source |

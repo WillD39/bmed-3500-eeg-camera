@@ -224,8 +224,9 @@ class StressTaskApp:
             text = (f"EEG ({link.eeg_source}): {link.samples_written} samples saved  ·  {rate}/s  ·  "
                     f"{link.dropped_total} lost  ·  {self.session_dir.name}")
             color = MUTED
-            if link.error or link.is_stalled():
-                text = "EEG PROBLEM: " + (link.error or "no data is arriving") + "   ·   " + text
+            problem = link.problem()
+            if problem:
+                text = "EEG PROBLEM: " + problem + "   ·   " + text
                 color = RED
             elif link.dropped_total:
                 color = ORANGE
@@ -966,6 +967,7 @@ class StressTaskApp:
                 "samples_written": link.samples_written if link else 0,
                 "dropped_samples": link.dropped_total if link else 0,
                 "stream_restarts": link.restarts if link else 0,
+                "reconnects": link.reconnects if link else 0,
                 "connection_error": link.error if link else "",
             },
             "files": {"eeg": "eeg.csv (sample_index, host_time, ch1_mV, ch2_mV)",

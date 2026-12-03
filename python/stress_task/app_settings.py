@@ -65,7 +65,8 @@ ADC_MAX_MV = hardware_constant("ADC_MAX_MV")  # top of the ADC range
 
 # ---- Durations, in seconds ----
 BASELINE_S = 60             # eyes open, fixation cross
-PRACTICE_S = 5 * 60         # practice arithmetic (measures the average response time)
+PRACTICE_S = 60             # practice arithmetic (measures the average response time; ~20-30
+                            # answers in 1 min is enough, and the analysis doesn't use the practice EEG)
 BLOCKS_PER_CONDITION = 5    # blocks in the easy condition, and again in the hard one
 TASK_BLOCK_S = 30           # arithmetic in each block
 REST_S = 20                 # rest after each block (after the stress rating)
@@ -121,6 +122,22 @@ CHANNEL_AMP_GAINS = (None, None)
 #                   SIGNAL CHECKS + BOARD LINK (eeg_link.py)
 # =============================================================================
 STALL_SECONDS = 2.0         # no data for this long while recording = "stream_stalled"
+
+# ---- Reconnect by itself when the board stops sending (eeg_link.py) ----
+# The board has sometimes stopped sending in the middle of a session, with no
+# error, until someone pressed RESET or restarted the app. Now the app does that:
+#   - after STALL_SECONDS without data: "stream_stalled", and "start" is sent
+#     again (every STALL_SECONDS while no data comes)
+#   - after RECONNECT_AFTER_S without data: the USB port is closed and opened again
+#   - still nothing: every RECONNECT_EVERY_S the board is reset (like its RESET
+#     button, through the USB cable) and the port opened again, until data comes back
+# The session goes on meanwhile. The missed time stays a hole in eeg.csv
+# (missing sample_index values) and the analysis leaves it out.
+AUTO_RECONNECT = True           # False = only send "start" again (the old behavior)
+RECONNECT_AFTER_S = 5.0         # seconds without data before the first reopen
+RECONNECT_EVERY_S = 6.0         # seconds between the later tries
+RESET_BOARD_ON_RECONNECT = True # the tries after the first also reset the XIAO
+
 FLUSH_EVERY_SECONDS = 0.5   # how often eeg.csv is pushed to the disk
 RECENT_SECONDS = 10         # how much signal is kept in memory for the live plot
 

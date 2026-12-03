@@ -127,7 +127,7 @@ change it through `python/analysis/settings.py` (below).
 | Setting | Value | What it does | Safe range | If it's wrong |
 |---|---|---|---|---|
 | `BASELINE_S` | 60 | Baseline length (s) | ≥ 20 (the analysis needs 5 good 4-s sections) | Shorter than 20 s: the analysis skips the session. |
-| `PRACTICE_S` | 300 | Practice length (sets the time limits) | 60–600 | Short: unreliable average RT. |
+| `PRACTICE_S` | 60 | Practice length: measures the average response time that sets the easy/hard time limits (the analysis doesn't use the practice EEG). Was 300 until 2026-12-03 | 60–600 | Shorter than 60: unreliable average RT. Keep it the same for every participant of a study. |
 | `BLOCKS_PER_CONDITION`, `TASK_BLOCK_S`, `REST_S` | 5, 30, 20 | Blocks per condition, block length, rest | blocks 2–10; block ≥ 8 s (2 sections); rest ≥ 10 | Short blocks: few sections per block. |
 | `QUICK_BASELINE_S`, `QUICK_PRACTICE_S`, `QUICK_BLOCKS_PER_CONDITION`, `QUICK_TASK_BLOCK_S`, `QUICK_REST_S` | 10, 30, 2, 10, 5 | The **Quick test** durations | any | Quick tests are skipped by the analysis (baseline too short). |
 | `CONDITION_ORDER` | `("easy", "hard")` | Order of the conditions | `("hard", "easy")` for half the participants | Never counterbalanced: the model may learn "later in the session". |
@@ -140,7 +140,11 @@ change it through `python/analysis/settings.py` (below).
 | `DEBRIEF_TEXT` | (text) | The debrief on the end screen | as approved by your ethics review | - |
 | `DATA_FOLDER` | `<project>/data` | Where sessions are saved | must stay git-ignored | Participant data could be committed. |
 | `CHANNEL_AMP_GAINS` | `(None, None)` | Manual amp gain per channel for the app's µV. Per channel, the app uses: this value if not `None` → else the gain Calibration mode saved in `calibration.json` → else the board's `AMP_GAIN`. The gains used and their source go into session `meta.json`. | `None` (use the calibration), or a measured gain | Capture-mode µV numbers off. (The analysis and Stage 8 use the board's single `AMP_GAIN`.) |
-| `STALL_SECONDS`, `FLUSH_EVERY_SECONDS`, `RECENT_SECONDS` | 2.0, 0.5, 10 | "No data" alarm; how often `eeg.csv` is flushed; plot memory | leave | - |
+| `STALL_SECONDS`, `FLUSH_EVERY_SECONDS`, `RECENT_SECONDS` | 2.0, 0.5, 10 | "No data" alarm (and how often "start" is sent again while no data comes); how often `eeg.csv` is flushed; plot memory | leave | - |
+| `AUTO_RECONNECT` | true | When the board stops sending, reopen the USB port and then reset the board by itself, until data comes back (see [04](04_stress_app.md), "If the board stops sending") | true | `false`: a frozen board stays frozen until someone presses RESET / restarts the app (the old behavior). |
+| `RECONNECT_AFTER_S` | 5.0 | Seconds without data before the first reopen of the port | 3–15 (more than `STALL_SECONDS`) | Lower: reopens before "start" had a chance. Higher: more data lost per stop. |
+| `RECONNECT_EVERY_S` | 6.0 | Seconds between the later tries (and how long a try waits for the port to come back) | 4–15 | Below ~3: the board is reset again before it has finished starting. |
+| `RESET_BOARD_ON_RECONNECT` | true | Tries 2, 3 … also reset the XIAO through the USB cable (RTS line, like esptool) | true | `false`: only reopens; a board that is really stuck stays stuck. |
 | `QUALITY_SECONDS` | 2.0 | Signal-check flags look at the last 2 s | 1–5 | - |
 | `CLIP_LOW_MV`, `CLIP_HIGH_MV` | 100, 3000 | CLIPPING flag (mV at the ADC) | as Stage 6 | - |
 | `FLAT_RMS_MV` | 1.0 | FLAT LINE flag (mV RMS) | 0.5–3 | - |

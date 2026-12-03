@@ -7,6 +7,8 @@ test_link_backend.py - tests the stress app's back end, no window and no board:
   3. eeg_link.py recording with the simulated board: eeg.csv without gaps,
      events stamped with the right sample_index, and correct handling of lost
      samples, a board restart and a stalled stream
+  4. the automatic reconnect: a board that freezes (only a reset brings it
+     back) and a pulled cable; the missed time is a hole in sample_index
 
 Run it from the project folder (or let python/run_all_checks.py run it):
     python python/tests/test_link_backend.py
@@ -160,6 +162,81 @@ check("stream_stalled" in names and "stream_restarted" in names,
       f"stall: events {[n for n in names if n.startswith('stream')]}")
 check(all(b > a for a, b in zip(idx, idx[1:])), f"stall: sample_index still increasing (last {idx[-1]}), "
                                                 f"estimated lost {link.dropped_total}")
+
+# ---------------- 4. automatic reconnect ----------------
+eeg_link.RECONNECT_AFTER_S = 1.0   # shorter than in app_settings.py, so the test is quick
+eeg_link.RECONNECT_EVERY_S = 1.5
+
+def check_hole(rows, label):
+    """The missed time must be a hole in sample_index as long as the time without data."""
+    idx = [int(r["sample_index"]) for r in rows]
+    times = [float(r["host_time"]) for r in rows]
+    check(all(b > a for a, b in zip(idx, idx[1:])), f"{label}: sample_index still increasing (last {idx[-1]})")
+    jumps = [i for i in range(len(idx) - 1) if idx[i + 1] - idx[i] > 1]
+    if not jumps:
+        check(False, f"{label}: no hole in sample_index")
+        return
+    i = max(jumps, key=lambda j: idx[j + 1] - idx[j])
+    hole = idx[i + 1] - idx[i] - 1
+    expected = (times[i + 1] - times[i]) * 250 - 1
+    check(abs(hole - expected) < 15, f"{label}: hole of {hole} samples for {times[i + 1] - times[i]:.2f} s "
+                                     f"without data (expect ~{expected:.0f})")
+
+class FreezingBoard(eeg_link.SimulatedBoard):
+    """Like the real board's silent stops: the 1st connection stops at sample 200 and then
+    ignores everything ("start" too); the 2nd is dead from the start; only the 3rd works.
+    So "start" and the 1st reopen don't help: the app must try again (with a reset)."""
+    opened = 0
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        FreezingBoard.opened += 1
+        self.number = FreezingBoard.opened
+        self.frozen = self.number == 2
+    def write(self, data):
+        return len(data) if self.frozen else super().write(data)
+    def readline(self):
+        if self.number == 1 and self.streaming and self.index >= 200:
+            self.frozen = True
+        if self.frozen:
+            time.sleep(0.02)
+            return b""
+        return super().readline()
+
+link, rows, events, _ = record(FreezingBoard, 9.0, "freeze")
+names = [e["event"] for e in events]
+reconnected = [e["details"] for e in events if e["event"] == "reconnected"]
+check(names.count("stream_stalled") == 1 and len(reconnected) == 2 and "stream_resumed" in names,
+      f"freeze: events {[n for n in names if n.startswith(('stream', 'reconnect', 'connection'))]}")
+check(len(reconnected) == 2 and "reset" not in reconnected[0] and "reset" in reconnected[1],
+      f"freeze: 1st try reopens, 2nd resets + reopens: {reconnected}")
+check(link.reconnects == 2 and link.error == "" and link.problem() == "",
+      f"freeze: reconnects = {link.reconnects}, no error left ({link.error!r})")
+check(int(rows[-1]["sample_index"]) > 1500 and len(rows) > 1000,
+      f"freeze: data after the reconnect ({len(rows)} rows saved)")
+check_hole(rows, "freeze")
+
+class UnpluggedBoard(eeg_link.SimulatedBoard):
+    """The cable is pulled at sample 200 (reading fails); the first reopen fails
+    (Windows hasn't got the port back yet), the next one works."""
+    opened = 0
+    def __init__(self, *args, **kwargs):
+        UnpluggedBoard.opened += 1
+        if UnpluggedBoard.opened == 2:
+            raise OSError("could not open port: the device is not there (yet)")
+        super().__init__(*args, **kwargs)
+        self.number = UnpluggedBoard.opened
+    def readline(self):
+        if self.number == 1 and self.streaming and self.index >= 200:
+            raise OSError("the device was removed")
+        return super().readline()
+
+link, rows, events, _ = record(UnpluggedBoard, 4.0, "unplug")
+names = [e["event"] for e in events]
+check("connection_lost" in names and "reconnected" in names and "stream_resumed" in names,
+      f"unplug: events {[n for n in names if n.startswith(('stream', 'reconnect', 'connection'))]}")
+check(link.reconnects == 1 and link.error == "", f"unplug: reconnects = {link.reconnects}, "
+                                                 f"error cleared ({link.error!r})")
+check_hole(rows, "unplug")
 
 print("\nALL PASSED" if ok else "\nSOME TESTS FAILED")
 sys.exit(0 if ok else 1)

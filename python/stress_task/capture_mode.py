@@ -710,8 +710,9 @@ class CaptureMode:
         self._last_status_time = now
         text = f"EEG ({link.eeg_source}): {rate} samples/s  ·  {len(self.captures)} capture(s)"
         color = MUTED
-        if link.error or link.is_stalled():
-            text = "EEG PROBLEM: " + (link.error or "no data is arriving") + "   ·   " + text
+        problem = link.problem()
+        if problem:
+            text = "EEG PROBLEM: " + problem + "   ·   " + text
             color = RED
         self.stream_label.config(text=text, fg=color)
         self.app.after(1000, self._update_stream_status)

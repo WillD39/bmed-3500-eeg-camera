@@ -28,7 +28,7 @@ result:** one PASS line per check and `ALL 13 CHECKS PASSED`.
 | check_firmware | Stage 8's live logic, simulated with the board's fake signal: relaxed p ≈ 0.30 and no triggers; stressed → a trigger ~6 s later |
 | capture_self_check | Capture mode's numbers on a known sine (RMS 14.14 µV, peak 10 Hz, mobility 0.251 …) + the simulated board (noise floor ~0.4 µV, eyes closed +7 to +10 dB alpha) |
 | calibration_self_check | Calibration mode's sine fit on a known sine; a full simulated sweep on both channels recovers the simulator's true gains within 0.5% and the −3 dB cutoffs (~0.45 / ~47 Hz); clipping gives no gain; a wrong frequency is flagged; which gain the app uses (manual → calibration.json → board) |
-| test_link_backend | arithmetic questions, fake EEG, recording, lost samples, board restart, stalled stream |
+| test_link_backend | arithmetic questions, fake EEG, recording, lost samples, board restart, stalled stream, automatic reconnect (a frozen board that needs a reset, a pulled cable): the hole in `sample_index` matches the time without data |
 | test_session_flow (+ `--abort`) | a whole study session with a robot participant, and one stopped with Esc |
 | test_capture_mode | Capture mode: 5 captures, the table, Compare, a run of 3 captures with one click (countdown first), a run stopped halfway, the saved files |
 | test_calibration_mode | Calibration mode: Measure waits for the "no person" tick; 5 measurements (one clips); frequency response; Save gains; the saved files; the app then uses the saved gains |
@@ -157,8 +157,10 @@ Everything in section 2, plus:
 
 **env:stream + the app**
 - `Simulated (no board)`: a full Quick test runs with no hardware.
-- Pull the USB cable mid-session: the status line turns red; plug it back and
-  the stream resumes (`stream_restarted` / `stream_resumed` in events.csv).
+- Pull the USB cable mid-session: the status line turns red ("reconnecting by
+  itself"); plug it back and within a few seconds the stream resumes by itself
+  (`connection_lost`, `reconnected`, `stream_restarted` / `stream_resumed` in
+  events.csv; `eeg.csv` has a `sample_index` jump as long as the cable was out).
 - Esc mid-session: `"completed": false`, all data kept.
 - One **full-length** session with Fake EEG on the board (about 12 min), twice
   (IDs `T01`, `T02`), then `cd python` →

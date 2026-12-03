@@ -62,7 +62,7 @@ python/stress_task/calibration.json     the gains "Save gains" stored (git-ignor
 |---|---|---|
 | **Signal check** (operator): live plot + a flag per channel: OK, FLAT LINE, CLIPPING, VERY LARGE, STRONG 60 Hz | until you continue | |
 | **Baseline**: fixation cross, eyes open, "Sit still and relax" | 60 s | 10 s |
-| **Practice**: arithmetic; measures the average response time (RT) | 5 min | 30 s |
+| **Practice**: arithmetic; measures the average response time (RT) | 1 min | 30 s |
 | **Easy condition**: blocks of arithmetic, time limit = 3 × average RT, neutral feedback | 5 × 30 s | 2 × 10 s |
 | **Hard condition**: limit = 0.9 × average RT (at least 1 s), "Wrong"/"Too slow", a countdown bar, and a performance bar that always shows the participant below a fake "average" | 5 × 30 s | 2 × 10 s |
 | After every block: **stress rating** 1–10, then **rest** (fixation cross) | 20 s rest | 5 s rest |
@@ -74,6 +74,16 @@ python/stress_task/calibration.json     the gains "Save gains" stored (git-ignor
   `meta.json` says `"completed": false`. **F11** = full screen.
 - The grey line at the bottom shows samples saved, rate and lost samples. It
   turns **red** if no data arrives.
+- **If the board stops sending** (it has happened mid-session, with no error):
+  the session keeps going and the app reconnects by itself. After 2 s it asks
+  the board to start again; after 5 s it closes and reopens the USB port; then
+  every 6 s it **resets the board through the USB cable** (like its RESET
+  button) and reopens the port, until data comes back. The red line says
+  `reconnecting by itself (try N)`. Don't stop the session: the time without
+  data becomes a hole in `sample_index`, and the analysis leaves it out (it
+  rejects every section with lost samples). A pulled cable or a laptop that
+  slept works the same way: plug it back in and the app picks it up. Settings:
+  `AUTO_RECONNECT` and the `RECONNECT_*` lines in `app_settings.py`.
 - With fake EEG (simulated or on the board), the signal becomes "stressed"
   during hard blocks, so the analysis has a difference to find.
 
@@ -108,13 +118,14 @@ events and EEG line up (within the USB delay of a few ms).
 | `dropped_samples` | `missing=N` (a gap in `sample_index`) |
 | `stream_stalled`, `stream_restarted`, `stream_resumed` | no data for 2 s / the board restarted (the app restarts the stream and `sample_index` keeps counting up) |
 | `board_message`, `connection_lost` | `#` lines from the board, USB unplugged |
+| `reconnected`, `reconnect_failed`, `board_reset` | the app reopened the USB port by itself (`try N`; `reset the board and reopened` from try 2), a try that couldn't open the port yet, the app reset the board through the USB cable |
 
 **`meta.json`**: participant ID, times, completed or not, EEG source (`real`,
 `fake_on_board` or `simulated`), sample rate, `amp_gain`, `divider_ratio`,
 `total_gain` (the board's), `channel_amp_gains` + `channel_amp_gains_source` (the
 per-channel gains the app used), the board's `info`, average practice RT, time
 limits, durations and settings, results per condition, all ratings, recording
-counts (samples, lost samples, restarts).
+counts (samples, lost samples, restarts, `reconnects`).
 
 The analysis reads these three files: [05_analysis_and_model.md](05_analysis_and_model.md).
 

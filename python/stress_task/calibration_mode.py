@@ -697,8 +697,9 @@ class CalibrationMode:
         if self.folder:
             text = f"Saving to data_captures/calibration/{self.folder.name}/   ·   " + text
         color = MUTED
-        if link.error or link.is_stalled():
-            text = "EEG PROBLEM: " + (link.error or "no data is arriving") + "   ·   " + text
+        problem = link.problem()
+        if problem:
+            text = "EEG PROBLEM: " + problem + "   ·   " + text
             color = RED
         self.footer.config(text=text, fg=color)
         self.app.after(1000, self._update_stream_status)
