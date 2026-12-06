@@ -110,15 +110,27 @@ and trigger against Python.
 1. Upload env:live_stress (SD card in), open the Serial Monitor.
 2. `selftest` + Enter → `PASS`.
 3. `fake` + Enter → a new baseline (~65 s) → `Live stress detection ON`.
-4. Relaxed fake EEG: **p ≈ 0.3**, features near 0, **no triggers**.
-5. `fake_stress on` + Enter → within ~5–10 s, alpha goes negative, beta
-   positive, p > 0.5 → `3/3 high -> TRIGGER sent to the camera` → `[EVENT 01]`.
-6. `fake_stress off` + Enter → p back to ~0.3.
+4. Relaxed fake EEG: features near 0, **p ≈ 0.5** (0.5–0.6), and
+   `3/3 high -> TRIGGER sent to the camera` → `[EVENT 01]` **already happens**
+   now and then (at most one event per camera cooldown).
+5. `fake_stress on` + Enter → alpha goes negative, beta positive, but **p
+   hardly changes** and triggers continue about as before.
+6. `fake_stress off` + Enter.
 7. `s` + Enter for the counts; check `events.csv` (`source = eeg`) and
    `stress_log.csv` on the card.
 
-The laptop simulation predicts: relaxed p ≈ 0.30 with no triggers; stressed,
-almost every p above 0.5, first trigger about 6 s after `fake_stress on`.
+Why steps 4–5 look like that: the fake "stressed" pattern (alpha down, beta up
+on both channels) is what the **fake** participants in `data_synthetic` do. The
+model in the repo is trained on real people, who didn't show that pattern, so
+it doesn't call the fake signal stressed. With this model the fake signal only
+proves the chain EEG → model → trigger → camera → SD card works; it doesn't
+test stress detection. (With a model trained on `data_synthetic`: relaxed
+p ≈ 0.3 and no triggers, stressed p > 0.5 and a trigger ~6 s after
+`fake_stress on`; check_firmware tests that only for such a model.) The
+central board's **Trigger** button tests the camera chain without the model.
+
+The laptop simulation (check_firmware) predicts, for the current model: mean
+p about 0.5 relaxed and stressed, triggers in both.
 
 ## Settings
 
@@ -129,7 +141,12 @@ almost every p above 0.5, first trigger about 6 s after `fake_stress on`.
 | Filters, bands, rejection limits, threshold, the model | `include/stress_model.h`: change `python/analysis/settings.py`, rerun the analysis, upload |
 | Camera (cooldown, photo interval, ring size) | top of `src/stage8_live_stress/recording_mode.cpp` |
 
-**The model in the repo was trained on fake data.** Retrain on real recordings
-before using it on people ([05](05_analysis_and_model.md)).
+**The model in the repo is trained on 5 real participants (2026-12-06), but it
+is weak:** on a new person it is only slightly better than guessing (AUC ~0.56,
+see [05](05_analysis_and_model.md#the-current-model-2026-12-06)). Expect
+triggers that don't match how stressed the wearer is. It demonstrates the
+system, not a reliable detector. To retrain after new recordings, from the
+`python` folder: `python -m analysis.run --data data/MathData --testvector-data data_synthetic`,
+then upload env:live_stress and `selftest`.
 
 Next: [07_settings_guide.md](07_settings_guide.md).

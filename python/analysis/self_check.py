@@ -131,13 +131,19 @@ def main():
         medians = header_array(tv, "BASELINE_MEDIANS")
         expected_features = header_array(tv, "EXPECTED_FEATURES")
         expected_p = header_value(tv, "EXPECTED_PROBABILITY")
-        for name, values in (("double", raw), ("float (as on the ESP32)", raw.astype(np.float32).astype(np.float64))):
+        # double: must match almost exactly. float: the board keeps RAW_MV as float, which
+        # rounds the input a little (how much depends on the section), so use the same
+        # tolerances as the board's own selftest - "would selftest pass on the ESP32?"
+        for name, values, feature_tol, p_tol in (
+                ("double", raw, 1e-6, 1e-6),
+                ("float (as on the ESP32)", raw.astype(np.float32).astype(np.float64),
+                 S.SELFTEST_FEATURE_TOLERANCE, S.SELFTEST_PROBABILITY_TOLERANCE)):
             result = process_section(values, uv_per_mv)
             features = normalize(result.relative_features, medians)
             p = predict_probability(features, model["scaler_mean"], model["scaler_std"],
                                     model["coefficients"], model["intercept"])
             df = np.max(np.abs(features - expected_features))
-            check(result.quality == 0 and df < 1e-6 and abs(p - expected_p) < 1e-6,
+            check(result.quality == 0 and df < feature_tol and abs(p - expected_p) < p_tol,
                   f"test vector recomputed from RAW_MV as {name}: quality {result.quality}, "
                   f"max feature difference {df:.1e}, probability {p:.6f} vs {expected_p:.6f}")
 

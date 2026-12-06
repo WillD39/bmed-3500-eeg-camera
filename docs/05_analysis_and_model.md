@@ -190,8 +190,26 @@ exact format. In their hard blocks alpha is lower and beta higher, by a
 different amount each (S05 barely reacts). They also have planted problems:
 S01 lost samples, S02 a 60 Hz burst, S03 an electrode pop (clipping), S06 a flat
 channel, and S04 was "recorded" at gain 380. `data_synthetic/` is git-ignored.
-These are **not** real people; the current model in the repo was trained on
-them, so it proves the pipeline works, not that it detects real stress.
+These are **not** real people: they prove the pipeline works, and they supply
+the board's self-test section (`--testvector-data data_synthetic`), so no real
+EEG ends up in the repo. Until 2026-12-06 the model in the repo was trained on
+them; since then it is trained on real recordings (see below).
+
+## The current model (2026-12-06)
+
+Trained on 5 real participants (4 from the study team + 1 outside person),
+kept in `data/MathData/` (git-ignored). Made with, from the `python` folder:
+`python -m analysis.run --data data/MathData --testvector-data data_synthetic`.
+
+How well it works on a person it never saw (leave-one-participant-out):
+**AUC 0.56, accuracy 0.54**. That is only slightly better than guessing. The
+outside participant, tested on a model trained on the 4 team members, got AUC
+0.56, and at threshold 0.5 every one of his sections came out "lower stress".
+So it shows the whole system working, not a reliable stress detector. Simpler
+feature sets (beta alone, or beta/alpha + theta/beta ratios) scored a little
+higher (AUC ~0.6) but not clearly enough with 5 people to switch; the 12
+time + frequency features did worse (AUC 0.50). More participants who don't
+know the design are the main way to improve it.
 
 ## Before trusting a model trained on real data
 

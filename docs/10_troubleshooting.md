@@ -87,7 +87,7 @@ Find the program or part, then the symptom.
 | Build error "stress_model.h was made for a different sample rate" | `SAMPLE_RATE_HZ` in `hardware_config.h` and the model disagree: put it back to 250 or retrain |
 | The baseline keeps failing | the `REJECTED` lines say why: clipping/flat → wiring/electrodes; too big → sit still; strong 60 Hz → contact, charger. No amp boards? `fake` + Enter |
 | Only `Poor signal` lines | same as above; with clean signals, check `AMP_GAIN` (wrong gain = wrong µV limits) |
-| p always high (or always low) with real EEG | the model was trained on fake data: retrain on real recordings, upload, `rebaseline` |
+| p always high (or always low) with real EEG | the model is weak on new people (it happened to the one outside participant): sit still and `rebaseline`; check the electrodes. Training on more participants is the real fix ([05](05_analysis_and_model.md#the-current-model-2026-12-06)) |
 | `WARNING: ... sample(s) lost` / `late ADC readings` | a few are harmless; many: the laptop is connected but not reading (keep the monitor open or unplug USB), or set `PRINT_EVERY_PHOTO` to false |
 
 ## Camera programs (env:camera and env:live_stress)

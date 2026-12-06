@@ -295,9 +295,18 @@ def main():
     check(not sim["failed"], f"baseline on the fake signal: {good} of {BASELINE_SECTIONS} sections good")
     if not sim["failed"]:
         parts = summarize(sim["predictions"], stressed, "what the board should show (fake signal)")
-        check(parts["stressed"]["triggers"] >= 1, "fake_stress on leads to at least one trigger")
-        check(parts["stressed"]["mean_p"] > parts["relaxed"]["mean_p"] + 0.2,
-              "the probability is clearly higher when the fake signal is 'stressed'")
+        # The fake signal's "stressed" pattern (alpha down, beta up on both channels) is the
+        # same one the fake participants in data_synthetic have. So only a model trained on
+        # them must react to it. A model trained on real people learned whatever real people
+        # showed: then these numbers are just shown (see docs/06, "Testing with the fake signal").
+        if model["trained_on"] == S.SYNTHETIC_DATA_FOLDER.name:
+            check(parts["stressed"]["triggers"] >= 1, "fake_stress on leads to at least one trigger")
+            check(parts["stressed"]["mean_p"] > parts["relaxed"]["mean_p"] + 0.2,
+                  "the probability is clearly higher when the fake signal is 'stressed'")
+        else:
+            print(f"INFO  model trained on real data ({model['trained_on']}): the fake signal is not "
+                  f"expected to look 'stressed' to it, so the two fake-stress checks are skipped "
+                  f"(mean p relaxed {parts['relaxed']['mean_p']:.2f}, stressed {parts['stressed']['mean_p']:.2f})")
 
     part_b(model)
     print()

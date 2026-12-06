@@ -25,7 +25,7 @@ result:** one PASS line per check and `ALL 13 CHECKS PASSED`.
 | Check | What it proves |
 |---|---|
 | analysis self_check | the filters and Welch spectrum equal scipy's; the exported model files agree; the test vector recomputes exactly |
-| check_firmware | Stage 8's live logic, simulated with the board's fake signal: relaxed p ≈ 0.30 and no triggers; stressed → a trigger ~6 s later |
+| check_firmware | Stage 8's live logic, simulated with the board's fake signal, and the C++ code vs. Python. With a model trained on `data_synthetic` it also requires relaxed p ≈ 0.30 / no triggers and stressed → a trigger; with a real-data model it only shows those numbers (the fake "stress" pattern is the fake participants', see [06](06_live_detection.md#testing-with-the-fake-signal-no-amp-boards)) |
 | capture_self_check | Capture mode's numbers on a known sine (RMS 14.14 µV, peak 10 Hz, mobility 0.251 …) + the simulated board (noise floor ~0.4 µV, eyes closed +7 to +10 dB alpha) |
 | calibration_self_check | Calibration mode's sine fit on a known sine; a full simulated sweep on both channels recovers the simulator's true gains within 0.5% and the −3 dB cutoffs (~0.45 / ~47 Hz); clipping gives no gain; a wrong frequency is flagged; which gain the app uses (manual → calibration.json → board) |
 | test_link_backend | arithmetic questions, fake EEG, recording, lost samples, board restart, stalled stream, automatic reconnect (a frozen board that needs a reset, a pulled cable): the hole in `sample_index` matches the time without data |
@@ -120,12 +120,17 @@ function generator is mains-powered.
 3. Type `selftest` + Enter. **Good:** `[SELFTEST] PASS`, max feature difference
    about 0.00000x, a few tens of ms per section.
 4. `fake` + Enter. **Good:** countdown, `section 1/15 good` … `15/15`, `DONE`,
-   then one `[EEG]` line per second with **p ≈ 0.3** and no TRIGGER.
-5. `fake_stress on` + Enter. **Good:** within ~5–10 s, p > 0.5, `3/3 high ->
-   TRIGGER sent to the camera`, `[TRIGGER] Received from EEG stress detector`,
-   `[EVENT 01] ACCEPTED`, 4 photos saved. Later triggers within 10 s say
+   then one `[EEG]` line per second with **p ≈ 0.5** (0.5–0.6). With the
+   real-data model, `3/3 high -> TRIGGER sent to the camera`,
+   `[TRIGGER] Received from EEG stress detector`, `[EVENT 01] ACCEPTED` and 4
+   saved photos already come now and then. Later triggers within 10 s say
    `Ignored: cooldown active`.
-6. `fake_stress off` + Enter → p back to ~0.3. `s` + Enter → triggers sent, 0 lost samples.
+5. `fake_stress on` + Enter: p hardly changes with the real-data model (the
+   fake "stress" pattern is the fake participants', see
+   [06](06_live_detection.md#testing-with-the-fake-signal-no-amp-boards)).
+6. `fake_stress off` + Enter. `s` + Enter → triggers sent, 0 lost samples.
+7. Press the central board's **Trigger** button → `Trigger pressed`,
+   `[EVENT ..] ACCEPTED`, photos saved: the camera chain without the model.
 7. With the amp boards: `fake off` + Enter, sit still with eyes open during the
    baseline. Blink hard or clench the jaw → `Poor signal` lines.
    (Real stress predictions only mean something after retraining on real data.)
@@ -206,9 +211,10 @@ Carried over from the November hand-off notes (`archive/notes/`):
    lot, they need per-channel gains.
 2. **Run Stage 8's C++ on the laptop once:** `pip install ziglang`, then
    `python python\run_all_checks.py` (check_firmware Part B must PASS).
-3. **Retrain on real data:** the model in the repo is trained on fake
-   participants. After recording: `cd python`,
-   `python -m analysis.run --data data --testvector-data data_synthetic`,
+3. **Retrain on real data:** done on 2026-12-06 with 5 participants
+   (`data/MathData`). After new recordings, move them into `data/MathData`,
+   then `cd python`,
+   `python -m analysis.run --data data/MathData --testvector-data data_synthetic`,
    then upload env:live_stress and `selftest`. Check the rejection table:
    `PEAK_TO_PEAK_MAX_UV` (200) and `LINE_NOISE_MAX_UV` (20) are reasonable
    guesses, not tuned values.
