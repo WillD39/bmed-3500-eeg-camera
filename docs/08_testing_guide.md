@@ -131,11 +131,17 @@ function generator is mains-powered.
 6. `fake_stress off` + Enter. `s` + Enter → triggers sent, 0 lost samples.
 7. Press the central board's **Trigger** button → `Trigger pressed`,
    `[EVENT ..] ACCEPTED`, photos saved: the camera chain without the model.
-7. With the amp boards: `fake off` + Enter, sit still with eyes open during the
+   With the fake signal the EEG fires every ~10–15 s, so the press may land in
+   its cooldown: `Ignored: cooldown active` plus
+   `[CSV] Added to events.csv: ignored,...,button,1.00,cooldown,none,none,none`.
+   That's correct (the press is kept on the card). To see the button's own
+   photos, press again after `fake off` (no EEG triggers during a baseline).
+8. With the amp boards: `fake off` + Enter, sit still with eyes open during the
    baseline. Blink hard or clench the jaw → `Poor signal` lines.
    (Real stress predictions only mean something after retraining on real data.)
-8. Check the card (`w` + Enter for BROWSER mode, or a card reader):
-   `session_NNN/events.csv` has `source = eeg`; `stress_log.csv` has a row per second.
+9. Check the card (`w` + Enter for BROWSER mode, or a card reader):
+   `session_NNN/events.csv` has `source = eeg` (and `button`, maybe `ignored`
+   rows); `stress_log.csv` has a row per second.
 
 ### Step D (optional): camera alone: `env:camera`
 

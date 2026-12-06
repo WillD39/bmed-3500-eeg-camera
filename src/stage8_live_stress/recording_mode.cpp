@@ -124,6 +124,11 @@ const char *triggerSourceName(TriggerSource source) {
   }
 }
 
+// The short name written in the "source" column of events.csv
+const char *triggerSourceCode(TriggerSource source) {
+  return source == TRIGGER_FROM_EEG ? "eeg" : (source == TRIGGER_FROM_BUTTON ? "button" : "serial");
+}
+
 // ============================ RING BUFFER ====================================
 // The ring buffer is RING_SIZE "slots". Each new photo goes into the next slot,
 // wrapping back to slot 0 at the end, so the oldest photo is always the one
@@ -235,6 +240,9 @@ bool createSessionFolder() {
   // Header row so the CSV opens nicely in Excel / Python.
   // source = button, serial or eeg; score = the EEG's stress probability (1.00 for button/serial).
   // file_a, file_b = before the trigger; file_c, file_d = after.
+  // A button press / 't' that was ignored (cooldown, or an event still busy)
+  // gets a row too: event = "ignored", file_a = the reason, no photos
+  // (see logIgnoredTrigger).
   String header = "event,trigger_ms,source,score";
   for (int i = 0; i < PHOTOS_PER_EVENT; i++) {
     header += ",file_";
@@ -348,6 +356,43 @@ bool appendEventToCsv() {
   file.close();  // close right after writing
   Serial.printf("[CSV] Added to events.csv: %s\n", line.c_str());
   return true;
+}
+
+// A button press (or 't') that handleTrigger() IGNORES still gets a row in
+// events.csv, without photos. Why: in a wearable test nobody watches the
+// Serial Monitor, and the button is the wearer's "I feel stressed now" mark.
+// When the EEG detector fires often, a press can land in its 10 s cooldown;
+// without this row that press would be lost. The row looks like
+//   ignored,188182,button,1.00,cooldown,none,none,none
+// (event = "ignored", file_a = the reason: "cooldown" or "busy" = an event
+// was still collecting its photos). Rows are added when they happen, so an
+// ignored press can come before the event that blocked it: sort by trigger_ms.
+// Ignored EEG triggers are NOT written: stress_log.csv already has every
+// prediction. Runs in the camera task (the only SD card user).
+void logIgnoredTrigger(const TriggerMessage &msg, const char *reason) {
+  if (msg.source == TRIGGER_FROM_EEG || !sdCardReady) {
+    return;  // without a card, the Serial line printed by handleTrigger() is all there is
+  }
+  String line = String("ignored,") + String(msg.timestampMs) + "," + triggerSourceCode(msg.source) + "," +
+                String(msg.score, 2) + "," + reason;
+  for (int i = 1; i < PHOTOS_PER_EVENT; i++) {
+    line += ",none";
+  }
+
+  File file = SD.open(csvPath, FILE_APPEND);
+  if (!file || file.println(line) == 0) {
+    if (file) {
+      file.close();
+    }
+    Serial.printf("[CSV] ERROR: could not add the ignored trigger to %s\n", csvPath.c_str());
+    sdSaveFailed = true;  // same handling as writeStressLog()
+    if (!eventInProgress) {
+      stopSavingAfterSdError();  // (during an event, the end of the event does this)
+    }
+    return;
+  }
+  file.close();
+  Serial.printf("[CSV] Added to events.csv: %s\n", line.c_str());
 }
 
 // =============================================================================
@@ -481,6 +526,7 @@ void handleTrigger(const TriggerMessage &msg) {
   // Rule 1: only one event at a time
   if (eventInProgress) {
     Serial.printf("[TRIGGER] Ignored: event %02d is still collecting its 'after' photos.\n", eventNumber);
+    logIgnoredTrigger(msg, "busy");  // button / 't' only (see logIgnoredTrigger)
     return;
   }
 
@@ -490,6 +536,7 @@ void handleTrigger(const TriggerMessage &msg) {
     if (msSinceLast < (long)TRIGGER_COOLDOWN_MS) {
       Serial.printf("[TRIGGER] Ignored: cooldown active, %.1f s left.\n",
                     ((long)TRIGGER_COOLDOWN_MS - msSinceLast) / 1000.0);
+      logIgnoredTrigger(msg, "cooldown");  // button / 't' only (see logIgnoredTrigger)
       return;
     }
   }
@@ -499,7 +546,7 @@ void handleTrigger(const TriggerMessage &msg) {
   lastAcceptedTriggerMs = msg.timestampMs;
   eventNumber++;
   eventTriggerMs = msg.timestampMs;
-  eventSourceCode = msg.source == TRIGGER_FROM_EEG ? "eeg" : (msg.source == TRIGGER_FROM_BUTTON ? "button" : "serial");
+  eventSourceCode = triggerSourceCode(msg.source);
   eventScore = msg.score;
   eventInProgress = true;
   afterPhotosTaken = 0;

@@ -61,7 +61,11 @@ same steps as the Python analysis, so the board and Python agree to about
 5. **The camera** treats it like a button press: 2 photos from before + 2 after,
    and an `events.csv` line with `source = eeg` and the probability. The
    **10 s cooldown** still applies: triggers during it are printed and
-   ignored.
+   ignored. The cooldown is shared with the button, so a button press can
+   land in the 10 s after an EEG event. Such a press takes no photos but still
+   gets an `ignored,...,button,...,cooldown` row in `events.csv` (see
+   [03](03_firmware.md)), so the wearer's "stressed now" marks are all on the
+   card and can be compared with `stress_log.csv` afterwards.
 
 *Why 3 in a row:* one high second can be noise; three in a row (covering 6 s of
 EEG) is a sustained change. *Why reset after a poor-signal second:* a blink

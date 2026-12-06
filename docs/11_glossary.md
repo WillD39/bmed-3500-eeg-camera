@@ -17,7 +17,7 @@
 | **Calibration (amp gain)** | Measuring the real gain with a known input: a function generator through an attenuator, no person connected. The app's Calibration mode. |
 | **Clipping** | The signal hits the top or bottom of the ADC range and the true value is lost. |
 | **COM port** | The name Windows gives the XIAO's USB serial connection (e.g. COM3). Only one program can use it at a time. |
-| **Cooldown** | After a camera event, new triggers are ignored for 10 s. |
+| **Cooldown** | After a camera event, new triggers are ignored for 10 s. An ignored button press still gets an `ignored` row in the board's `events.csv`. |
 | **Cross-validation** | Testing a model on data it wasn't trained on. Ours is **leave-one-participant-out**. |
 | **dB (decibel)** | A ratio on a log scale: 10 × log10(power ratio). +3 dB = 2×, +10 dB = 10×, +20 dB = 100×, −20 dB = 1/100 of the power. |
 | **DC level / offset** | The steady part of the signal (~1650 mV at the ADC: the amp boards' resting level, half their 3.3 V supply); removed before analysis. |

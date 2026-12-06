@@ -175,6 +175,14 @@ photos from *before* the trigger matter. Two before + two after cover about
 ±4 s at a photo every 2 s, and fit easily in PSRAM (400 KB per slot). The
 cooldown stops one long stressful moment from filling the card.
 
+### An ignored button press still gets an events.csv row
+**Why:** the bench test (2026-12-06) showed the real-data model firing every
+~10–15 s on the fake signal, and a button press 6 s after an EEG event was
+ignored and never reached the card. In a wearable test the button is the
+wearer's own "stressed now" mark (the ground truth), so losing it would make
+the EEG triggers impossible to check. The camera behaviour is unchanged (no
+extra photos, same cooldown): only an `ignored` row is added.
+
 ## The project
 
 ### One PlatformIO environment per program

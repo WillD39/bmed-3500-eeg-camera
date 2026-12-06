@@ -185,7 +185,13 @@ line per second:
 BROWSER mode is the same as env:camera's (below), with no EEG.
 
 **Saved per session** (`/session_NNN/` on the card):
-- `events.csv`: `event, trigger_ms, source (button / serial / eeg), score, file_a … file_d`
+- `events.csv`: `event, trigger_ms, source (button / serial / eeg), score, file_a … file_d`.
+  A button press or `t` that the camera **ignored** (cooldown, or an event
+  still saving) also gets a row, with no photos:
+  `ignored,188182,button,1.00,cooldown,none,none,none` (`file_a` = the reason,
+  `cooldown` or `busy`), so a wearer's button marks are never lost. Rows are
+  added as they happen: sort by `trigger_ms`. Ignored EEG triggers get no row
+  (`stress_log.csv` has every prediction).
 - `event_NN_a … d.jpg`: 2 photos before + 2 after each trigger
 - `stress_log.csv`: one row per baseline section and per prediction (see [06](06_live_detection.md#the-stress-log))
 
